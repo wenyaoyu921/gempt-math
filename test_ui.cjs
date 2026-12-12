@@ -1,0 +1,35 @@
+// Optional Node unit test for the renderers. No browser, account or network required.
+const fs = require("node:fs");
+const vm = require("node:vm");
+const assert = require("node:assert/strict");
+const nodes={};
+const document={
+  querySelector(selector){return nodes[selector] ||= {innerHTML:"",value:"",open:false,showModal(){this.open=true}};},
+  addEventListener(){}
+};
+const src=fs.readFileSync(__dirname+"/web/app.js","utf8");
+const test=`
+state={
+  meta:{name:"工作区",root:"C:/lab",access:"read-only",branch:"main"},
+  models:{math:"new-reason",work:"work-v2",discuss:"idea-v1"},overrides:["math"],
+  tasks:[{task:"example",title:"<script>oops</script>",state:"discussion",at:"2026-01-01 01:00:00",turns:1}],
+  notes:[{id:1,body:"<script>oops</script>",at:"2026-01-01",kind:"constraint",active:0}],
+  queue:[{id:1,task:"example",role:"math",at:"2026-01-01",summary:"<script>oops</script>"}],
+  task:"example",timeline:[{seq:2,action:"report",state:"discussion",note:"<script>oops</script>",
+    audit:{commands:[{command:"<script>bad</script>",exit_code:0}],files:[]}}],
+  usage:{day:"2026-01-01",limit:10,calls:1,remaining:9,priced:0,measured:0,tokens:0,estimated_usd:null,
+    groups:[{model:"idea-v1",action:"discuss",calls:1,measured:0}],trend:[{calls:1,day:"2026-01-01"}]}
+};
+for(const [key,part] of Object.entries({home:"工作区",tasks:"执行证据",usage:"未估算费用",models:"new-reason",queue:"就绪",memory:"待确认"})){
+  page=key;render();
+  const view=$("#content").innerHTML;
+  assert.ok(view.includes(part),key);
+  assert.ok(!view.includes("<script>"),key);
+}
+modelEditor("math");
+assert.ok($("#edit").innerHTML.includes("恢复跟随配置"));
+state.tasks=[];state.notes=[];state.queue=[];state.timeline=[];state.usage.trend=[];
+for(const key of Object.keys(pages)){page=key;render();assert.ok($("#content").innerHTML.length>50)}
+`;
+vm.runInNewContext(src.split("nav();start();setInterval")[0]+test,{document,location:{hash:"#example"},assert});
+console.log("All six renderers, model editor, empty states and escaping OK.");

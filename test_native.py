@@ -75,12 +75,20 @@ for line in sys.stdin:
         tid=str(uuid.uuid4())
         def item(kind,turn=tid,**data):
             send(method="item/completed",params=dict(threadId=ident,turnId=turn,item=dict(type=kind,**data)))
+        def usage(turn,amount):
+            send(method="thread/tokenUsage/updated",params=dict(threadId=ident,turnId=turn,
+                tokenUsage={"total":{"inputTokens":500+amount,"cachedInputTokens":45,"outputTokens":80},
+                            "last":{"inputTokens":amount,"cachedInputTokens":5,"outputTokens":20}}))
+        usage(tid,30)
         item("agentMessage",text="interim",phase="commentary")
         send(id=rid,result={"turn":{"id":tid}})
         if sandbox=="workspaceWrite":
             pathlib.Path("artifact.txt").write_text("example")
             item("fileChange",status="completed")
             item("commandExecution",command="python verify.py",aggregatedOutput="42",status="completed",exitCode=0)
+        usage(tid,70)
+        usage(tid,70)
+        usage("foreign",2000)
         item("agentMessage",phase="final_answer",text="answer")
         item("agentMessage",turn="other",text="wrong answer")
         send(method="turn/completed",params=dict(threadId=ident,turn=dict(id=tid,status="completed")))
@@ -166,6 +174,23 @@ class NativeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Read-only"):
             self.act("work")
         self.assertFalse((self.root/"artifact.txt").exists())
+
+    def test_queued_native_turn_usage_and_binding(self):
+        added=self.call("queue",op="add",task="queued",version=0,role="discuss",
+                        note="neutral",session="native")
+        self.assertFalse(self.store.exists())
+        self.call("queue",op="run",id=added["id"])
+        for _ in range(400):
+            row=self.p.history("queued")[-1]
+            if row["state"]!="running":
+                break
+            time.sleep(.02)
+        self.assertEqual(row["state"],"discussion")
+        record=self.p.evidence("queued",row["seq"])
+        self.assertEqual(record["usage"],dict(input=70,cached=5,output=20,total=90))
+        self.assertEqual(record["session_op"],"start")
+        self.assertEqual(record["role"],"discuss")
+        self.assertEqual(self.report("discuss","queued")["thread_id"],record["thread_id"])
 
     def test_restart_and_roles(self):
         one=self.report("math",session="native")

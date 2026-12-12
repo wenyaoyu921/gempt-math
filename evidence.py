@@ -35,6 +35,17 @@ def redact(value, limit=2000):
     return text[:limit] + ("…[truncated]" if len(text)>limit else "")
 
 
+def token_counts(raw):
+    if not isinstance(raw,dict):
+        return None
+    values=[raw.get("input_tokens",raw.get("inputTokens")),
+            raw.get("cached_input_tokens",raw.get("cachedInputTokens",0)),
+            raw.get("output_tokens",raw.get("outputTokens"))]
+    if not all(type(v) is int and 0<=v<=10**12 for v in values) or values[1]>values[0]:
+        return None
+    return dict(input=values[0],cached=values[1],output=values[2],total=values[0]+values[2])
+
+
 def collect(record, stdout, stderr, code):
     record.update(exit_code=code, commands=[], errors=[], turn_completed=False)
     record["stderr_tail"] = redact((stderr or b"")[-4096:].decode("utf8","replace"),4096)
@@ -50,6 +61,9 @@ def collect(record, stdout, stderr, code):
         kind = event.get("type")
         if kind == "turn.completed":
             record["turn_completed"] = True
+            counts=token_counts(event.get("usage"))
+            if counts is not None:
+                record.update(usage=counts,usage_source="cli")
         elif kind in ("turn.failed","error"):
             record["errors"] = (record["errors"]+[redact(event.get("error") or event.get("message"),500)])[-6:]
             if kind == "turn.failed":

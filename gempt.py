@@ -13,6 +13,8 @@ import sys
 import tempfile
 import threading
 import tomllib
+import time
+import workspace as ws
 import evidence as audit
 
 def dump(obj):
@@ -63,6 +65,17 @@ def execute(root, model, role, prompt, timeout, effort="", record=None):
         require(reply and len(reply) <= 16000, "Empty or oversized report. Inspect workspace.")
         return reply
 
+def validate_request(task,version,note):
+    require(isinstance(task,str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", task), "Invalid task ID")
+    require(type(version) is int and version >= 0, "Invalid version")
+    require(isinstance(note,str) and note.strip() and len(note)<=3000, "Need 1–3000 chars")
+
+
+ALLOWED = {"new":["discuss","math","work"], "discussion":["discuss","math","decide","cancel"],
+           "approved":["work","discuss","math","cancel"], "review":["accept","work","discuss","math","cancel"],
+           "failed":["retry","cancel"], "running":["recover"]}
+
+
 class Project:
     def __init__(self, root, cfg, run=execute, home=None):
         self.root = Path(root).resolve(strict=True)
@@ -74,12 +87,16 @@ class Project:
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.path = folder / "state.sqlite3"
         with self.db() as db:
+            ws.setup(db)
             db.execute("""CREATE TABLE IF NOT EXISTS events(
               seq INTEGER PRIMARY KEY, task TEXT, action TEXT, note TEXT, state TEXT,
               model TEXT, at TEXT DEFAULT CURRENT_TIMESTAMP)""")
 
             db.execute("""CREATE TABLE IF NOT EXISTS audits(
               report_seq INTEGER PRIMARY KEY, task TEXT NOT NULL, payload TEXT NOT NULL)""")
+
+            db.execute("CREATE INDEX IF NOT EXISTS by_task ON events(task,seq)")
+            db.execute("CREATE INDEX IF NOT EXISTS by_dispatch ON audits(json_extract(payload,'$.run_seq'))")
 
     @contextlib.contextmanager
     def db(self):
@@ -105,19 +122,28 @@ class Project:
             require(row, "No evidence for this task/report seq. Legacy reports require new work.")
             return json.loads(row[0])
 
-    def act(self, task, version, action, note, background=True, command_index=None, artifact=None):
-        require(re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", task), "Invalid task ID")
-        require(type(version) is int and version >= 0, "Invalid version")
-        require(isinstance(note,str) and note.strip() and len(note)<=3000, "Need 1–3000 chars")
+    def enqueue(self, meta, task, version, role, note, session):
+        validate_request(task,version,note)
+        require(role in ws.ROLES and (role!="work" or meta["access"]=="work"),"Role not allowed")
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT seq,state FROM events WHERE task=? ORDER BY seq DESC LIMIT 1",(task,)).fetchone()
+            require(version==(row["seq"] if row else 0),"Stale version. Read history.")
+            require(role in ALLOWED.get(row["state"] if row else "new",[]),"Current state forbids this role")
+            model,effort=role_settings(ws.models(db,self.cfg)[0],role)
+            return ws.enqueue(db,meta,task,version,role,note,session,model,effort)
+
+    def act(self, task, version, action, note, background=True, command_index=None, artifact=None, *, job=None):
+        validate_request(task,version,note)
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             rows = list(db.execute("SELECT * FROM events WHERE task=? ORDER BY seq",(task,)))
             state = rows[-1]["state"] if rows else "new"
             require(version == (rows[-1]["seq"] if rows else 0), "Stale version. Read history.")
-            allowed = {"new":["discuss","math","work"], "discussion":["discuss","math","decide","cancel"],
-                       "approved":["work","discuss","math","cancel"], "review":["accept","work","discuss","math","cancel"],
-                       "failed":["retry","cancel"], "running":["recover"]}
-            require(action in allowed.get(state,[]), f"{state} forbids {action}")
+            require(action in ALLOWED.get(state,[]), f"{state} forbids {action}")
+            if job is None:
+                require(not db.execute("SELECT 1 FROM pending WHERE task=?",(task,)).fetchone(),
+                        "Task queued. Use queue run or cancel first.")
             if action in ("decide","accept","cancel","recover"):
                 end = dict(decide="approved",accept="done",cancel="cancelled",recover="failed")[action]
                 if action=="accept":
@@ -133,7 +159,10 @@ class Project:
                     if action=="retry" else action)
             require(role != "work" or self.cfg.get("allow_work",True),
                     "This registration is read-only. Cannot run work.")
-            model, effort = role_settings(self.cfg,role)
+            require(not ws.paused(db), "Project dispatch paused in console")
+            model, effort = role_settings(ws.models(db,self.cfg)[0],role)
+            if job is not None:
+                ws.claim(db,job,model,effort)
             require(isinstance(effort, str) and re.fullmatch(r"[a-z0-9_-]{0,32}", effort),
                     f"Invalid {role}_effort")
             require(isinstance(model,str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*",model), "Configure model ID")
@@ -147,16 +176,21 @@ class Project:
             memory = [] if role=="discuss" else [dict(r) for r in db.execute("""SELECT task,action,substr(note,1,800) AS note
                 FROM events WHERE action IN ('accept','decide') AND task!=?
                 ORDER BY seq DESC LIMIT 6""",(task,))]
+            confirmed=ws.context(db,role)
             brief = BRIEFS[role]
             history = [(r["action"],r["note"]) for r in rows]
             context = dict(task=task,goal=history[:1],decisions=[x for x in history if x[0]=="decide"],
-                           recent=history[-4:],project_notes=memory,request=note)
+                           recent=history[-4:],project_notes=memory,confirmed_notes=confirmed,request=note)
             prompt = brief+" 历史记录仅供参考，禁止自行发布、读取密钥或调用协作桥。\n"+dump(context)
             require(len(prompt)<=self.cfg["chars"],"Context too long. Start a summarized task.")
             seq = db.execute("INSERT INTO events(task,action,note,state,model) VALUES(?,?,?,'running',?)",
                              (task,role,note,model)).lastrowid
         def worker():
-            record = dict(task=task,run_seq=seq,role=role,model=model)
+            start=time.monotonic()
+            record = dict(task=task,run_seq=seq,role=role,model=model,effort=effort,
+                          memory_ids=[n["id"] for n in confirmed])
+            if job is not None:
+                record["queue_id"]=job["id"]
             try:
                 before = audit.get_git_status_map(str(self.root)) if role == "work" else None
                 try:
@@ -168,6 +202,8 @@ class Project:
             except Exception as exc:
                 report = str(exc) if isinstance(exc,ValueError) else type(exc).__name__
                 end = "failed"
+            record["duration_ms"]=int((time.monotonic()-start)*1000)
+            record["estimated_usd"]=ws.cost(self.cfg,model,record.get("usage"))
             with self.db() as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 latest = conn.execute("SELECT max(seq) FROM events WHERE task=?",(task,)).fetchone()[0]
@@ -223,7 +259,7 @@ def rpc(project,msg):
         version = args.get("protocolVersion")
         result = dict(protocolVersion=version if version in
                       ("2024-11-05","2025-03-26","2025-06-18","2025-11-25") else "2025-06-18",
-                      capabilities={"tools":{}},serverInfo={"name":getattr(project,"server_name","gempt"),"version":"0.4.1"})
+                      capabilities={"tools":{}},serverInfo={"name":getattr(project,"server_name","gempt"),"version":"0.5.0"})
     elif method=="ping":
         result = {}
     elif method=="tools/list":

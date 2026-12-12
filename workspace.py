@@ -1,0 +1,193 @@
+"""Local project controls. All durable state lives beside the task log."""
+import math
+import re
+
+from evidence import redact
+
+ROLES = ("discuss", "math", "work")
+KINDS = ("constraint", "preference", "finding", "lesson")
+MAX_CONTEXT = 4000
+
+
+def check(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def setup(db):
+    # Additive upgrades: existing events and audit rows are never rewritten.
+    db.execute("""CREATE TABLE IF NOT EXISTS memories(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, body TEXT NOT NULL,
+        task TEXT, seq INTEGER, active INTEGER NOT NULL, at TEXT DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(kind,body))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS routes(
+        role TEXT PRIMARY KEY, model TEXT NOT NULL, effort TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS pending(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, task TEXT UNIQUE NOT NULL, version INTEGER,
+        role TEXT, note TEXT, session TEXT, binding TEXT, model TEXT, effort TEXT,
+        paused INTEGER DEFAULT 0, at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS controls(
+        key TEXT PRIMARY KEY, value INTEGER NOT NULL)""")
+
+
+def paused(db):
+    return bool(db.execute("SELECT 1 FROM controls WHERE key='paused' AND value=1").fetchone())
+
+
+def pause(db, value):
+    check(type(value) is bool, "Use true or false")
+    db.execute("INSERT OR REPLACE INTO controls VALUES('paused',?)", (int(value),))
+
+
+def validate_model(model, effort):
+    check(isinstance(model,str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}",model),
+          "Invalid model ID")
+    check(isinstance(effort,str) and re.fullmatch(r"[a-z0-9_-]{0,32}",effort),
+          "Invalid reasoning effort")
+
+
+def set_route(db, role, model=None, effort=""):
+    check(role in ROLES, "Unknown role")
+    if model is None:
+        db.execute("DELETE FROM routes WHERE role=?", (role,))
+        return
+    validate_model(model,effort)
+    db.execute("INSERT OR REPLACE INTO routes VALUES(?,?,?)", (role,model,effort))
+
+
+def models(db,cfg):
+    effective=dict(cfg)
+    overrides=set()
+    for role,model,effort in db.execute("SELECT role,model,effort FROM routes"):
+        overrides.add(role)
+        effective[role]=model
+        effective[role+"_effort"]=effort
+    out={}
+    for role in ROLES:
+        source="math" if role=="discuss" and role not in effective else role
+        out[role]=effective.get(source)
+        out[role+"_effort"]=effective.get(role+"_effort",effective.get(source+"_effort",""))
+    return out,sorted(overrides)
+
+
+def add_memory(db,kind,body,task=None,seq=None,*,confirmed=False):
+    check(kind in KINDS, "Invalid memory kind")
+    check(isinstance(body,str) and 0<len(body.strip())<=600,"Use 1–600 characters")
+    body=body.strip()
+    check(redact(body)==body, "Remove credentials before saving a note")
+    if not confirmed:
+        check(type(seq) is int and db.execute(
+            "SELECT 1 FROM events WHERE task=? AND seq=? AND state!='running'", (task,seq)
+        ).fetchone(), "Choose an existing non-running source event in this project")
+    same=db.execute("SELECT id,active FROM memories WHERE kind=? AND body=?", (kind,body)).fetchone()
+    if same:
+        if confirmed and not same["active"]:
+            db.execute("UPDATE memories SET active=1 WHERE id=?", (same["id"],))
+        return same["id"]
+    check(db.execute("SELECT count(*) FROM memories").fetchone()[0]<200,"Memory full. Remove obsolete entries.")
+    return db.execute("INSERT INTO memories(kind,body,task,seq,active) VALUES(?,?,?,?,?)",
+                      (kind,body,task,seq,int(confirmed))).lastrowid
+
+
+def review_memory(db,ident,op):
+    check(type(ident) is int and op in ("approve","delete"),"Invalid memory action")
+    sql="UPDATE memories SET active=1 WHERE id=?" if op=="approve" else "DELETE FROM memories WHERE id=?"
+    check(db.execute(sql,(ident,)).rowcount==1, "Memory no longer exists")
+
+
+def memories(db,query="",include_pending=False):
+    check(isinstance(query,str) and len(query)<=200, "Invalid search text")
+    return [dict(r) for r in db.execute("""SELECT * FROM memories WHERE (active=1 OR ?)
+        AND instr(lower(body),lower(?))>0 ORDER BY active,id DESC""", (int(include_pending),query))]
+
+
+def context(db,role):
+    selected=[]
+    size=0
+    for row in db.execute("""SELECT id,kind,body FROM memories WHERE active=1
+        ORDER BY (kind='constraint') DESC,id DESC"""):
+        if role=="discuss" and row["kind"]!="constraint":
+            continue
+        if size+len(row["body"])>MAX_CONTEXT:
+            check(row["kind"]!="constraint","Confirmed constraints exceed context limit. Consolidate them first.")
+            continue
+        selected.append(dict(row))
+        size+=len(row["body"])
+    return selected
+
+
+def queued(db,binding):
+    return [dict(id=r["id"],task=r["task"],version=r["version"],role=r["role"],model=r["model"],
+                 effort=r["effort"],session=r["session"],at=r["at"],paused=bool(r["paused"]),
+                 stale=r["binding"]!=binding,summary=redact(r["note"],180))
+            for r in db.execute("SELECT * FROM pending ORDER BY id")]
+
+
+def enqueue(db,meta,task,version,role,note,session,model,effort):
+    validate_model(model,effort)
+    check(session in (None,"native","temporary"),"Only native or temporary can be queued")
+    check(not db.execute("SELECT 1 FROM pending WHERE task=?", (task,)).fetchone(),"Task already queued")
+    check(db.execute("SELECT count(*) FROM pending").fetchone()[0]<100, "Queue full")
+    return db.execute("""INSERT INTO pending(task,version,role,note,session,binding,model,effort)
+                VALUES(?,?,?,?,?,?,?,?)""",
+                (task,version,role,note,session,meta["binding"],model,effort)).lastrowid
+
+
+def ticket(db,ident,binding):
+    check(type(ident) is int, "Use an integer queue ID")
+    job=db.execute("SELECT * FROM pending WHERE id=?", (ident,)).fetchone()
+    check(job,"Unknown queue ID")
+    check(job["binding"]==binding,"Project binding changed. Cancel and requeue explicitly.")
+    return dict(job)
+
+
+def control_job(db,ident,op,binding):
+    check(type(ident) is int and op in ("cancel","pause","resume"),"Invalid queue operation")
+    if op=="cancel":
+        check(db.execute("DELETE FROM pending WHERE id=?", (ident,)).rowcount==1, "Job already left queue")
+    else:
+        ticket(db,ident,binding)
+        db.execute("UPDATE pending SET paused=? WHERE id=?", (int(op=="pause"),ident))
+
+
+def claim(db,job,model,effort):
+    # Same BEGIN IMMEDIATE as writing the running event. A rejected dispatch keeps its ticket.
+    current=ticket(db,job["id"],job["binding"])
+    check(current==job and not current["paused"], "Queued item changed or paused")
+    check((model,effort)==(job["model"],job["effort"]), "Model changed. Reconfirm by requeueing.")
+    first=db.execute("SELECT min(id) FROM pending WHERE paused=0").fetchone()[0]
+    check(job["id"]==first,"Launch the first ready item or pause it first")
+    db.execute("DELETE FROM pending WHERE id=?", (job["id"],))
+
+
+def cost(cfg,model,usage):
+    """Optional per-million USD rates supplied by the operator, never subscription billing."""
+    rates=cfg.get("prices",{}).get(model) if isinstance(cfg.get("prices"),dict) else None
+    if not isinstance(rates,dict) or not usage:
+        return None
+    keys=("input","cached","output")
+    if not all(type(rates.get(k)) in (int,float) and 0<=rates[k]<=1e8 and math.isfinite(rates[k]) for k in keys):
+        return None
+    return ((usage["input"]-usage["cached"])*rates["input"]+usage["cached"]*rates["cached"]
+            +usage["output"]*rates["output"])/1_000_000
+
+
+def usage(db,cfg):
+    today=db.execute("SELECT date('now')").fetchone()[0]
+    rows=db.execute("""SELECT e.model,e.action,count(*) AS calls,
+        count(json_extract(a.payload,'$.usage.total')) AS measured,
+        sum(json_extract(a.payload,'$.usage.total')) AS tokens,
+        sum(json_extract(a.payload,'$.estimated_usd')) AS usd,
+        count(json_extract(a.payload,'$.estimated_usd')) AS priced
+        FROM events e LEFT JOIN audits a ON json_extract(a.payload,'$.run_seq')=e.seq
+        WHERE e.state='running' AND date(e.at)=? GROUP BY e.model,e.action""",(today,))
+    groups=[dict(r) for r in rows]
+    used=sum(g["calls"] for g in groups)
+    trend=[dict(r) for r in db.execute("""WITH RECURSIVE dates(day) AS
+        (SELECT date(?,'-6 days') UNION ALL SELECT date(day,'+1 day') FROM dates WHERE day<?)
+        SELECT day,count(e.seq) AS calls FROM dates LEFT JOIN events e
+        ON date(e.at)=dates.day AND e.state='running' GROUP BY day ORDER BY day""",(today,today))]
+    return dict(day=today,limit=cfg["daily"],calls=used,remaining=max(0,cfg["daily"]-used),groups=groups,
+                tokens=sum(g["tokens"] or 0 for g in groups),measured=sum(g["measured"] for g in groups),
+                estimated_usd=sum(g["usd"] or 0 for g in groups) if any(g["priced"] for g in groups) else None,
+                priced=sum(g["priced"] for g in groups),trend=trend)

@@ -3,10 +3,11 @@ import argparse
 import os
 from pathlib import Path
 
-from gempt import Project, STR, TOOLS, call_local, execute, load_config, require, role_settings, serve, tool
+from gempt import Project, STR, TOOLS, call_local, execute, load_config, require, serve, tool
 from projects import Registry
 import sessions
 import native
+import workspace as ws
 
 
 def routed_tool(original):
@@ -38,6 +39,18 @@ class Hub:
         tool("list_sessions","GemPT native session metadata for this project and branch. "
              "Use select_project first. No transcript or model call.",
              {"project":STR,"binding":STR,"task":STR},["project","binding"]),
+        tool("memory","Search confirmed project memory or propose one sourced note for local human review. "
+             "Only propose if requested. No automatic approval or model calls.",
+             {"project":STR,"binding":STR,"op":{"type":"string","enum":["search","propose"]},
+              "query":STR,"kind":{"type":"string","enum":list(ws.KINDS)},"body":STR,
+              "task":STR,"seq":{"type":"integer"}},["project","binding","op"]),
+        tool("queue","Explicit serial queue. add saves one authorized turn, run consumes the first ready "
+             "item by ID and starts one model turn. pause/resume/cancel act only on waiting jobs. "
+             "Never run on a status-only request. Review project, task and permissions first.",
+             {"project":STR,"binding":STR,"op":{"type":"string","enum":["list","add","run","pause","resume","cancel"]},
+              "id":{"type":"integer"},"task":STR,"role":{"type":"string","enum":list(ws.ROLES)},
+              "version":{"type":"integer"},"note":STR,"session":{"type":"string","enum":["temporary","native"]}},
+             ["project","binding","op"]),
         *map(routed_tool,TOOLS)
     ]
 
@@ -68,7 +81,17 @@ class Hub:
         if name=="act" and not writable:
             require(args["action"] in ("discuss","math","decide","retry","cancel","recover"),
                     "Read-only registration: no work or acceptance")
-        mode=args.pop("session",None)
+        job=None
+        if name=="queue" and args["op"]=="run":
+            require(set(args)=={"op","id"}, "Use the queued ID only")
+            lookup=Project(Path(meta["root"]),self.cfg,home=reg.home)
+            with lookup.db() as db:
+                job=ws.ticket(db,args["id"],meta["binding"])
+            require(job["role"] in ws.ROLES and (writable or job["role"]!="work"), "Read-only project")
+            args=dict(action=job["role"],task=job["task"],version=job["version"],
+                      note=job["note"],session=job["session"])
+            name="act"
+        mode=args.pop("session",None) if name=="act" else None
         source=args.pop("fork_from",None)
         if mode is not None or source is not None:
             require(name=="act" and args.get("action") in ("discuss","math","work","retry") and
@@ -88,6 +111,32 @@ class Hub:
             return self.run(root,model,role,prompt,timeout,effort,record)
 
         p=Project(Path(meta["root"]),dict(self.cfg,allow_work=writable),guarded_worker,reg.home)
+        if name=="memory":
+            op=args.pop("op")
+            with p.db() as db:
+                if op=="search":
+                    require(set(args)<={"query"},"Use query only")
+                    return dict(project=project,memories=ws.memories(db,**args))
+                require(op=="propose" and set(args)=={"kind","body","task","seq"},"Provide kind, body, task and seq")
+                db.execute("BEGIN IMMEDIATE")
+                ident=ws.add_memory(db,**args)
+                active=db.execute("SELECT active FROM memories WHERE id=?",(ident,)).fetchone()[0]
+                return dict(project=project,id=ident,confirmed=bool(active))
+        if name=="queue":
+            op=args.pop("op")
+            if op=="add":
+                require(set(args)-{"session"}=={"role","task","version","note"}, "Provide role, task, version and note")
+                args.setdefault("session",None)
+                return dict(project=project,id=p.enqueue(meta,**args),state="queued")
+            with p.db() as db:
+                if op!="list":
+                    require(set(args)=={"id"},"Use one queue ID")
+                    db.execute("BEGIN IMMEDIATE")
+                    ws.control_job(db,args["id"],op,meta["binding"])
+                return dict(project=project,paused=ws.paused(db),items=ws.queued(db,meta["binding"]))
+        if job is not None:
+            args.pop("session",None)
+            return dict(project=project,root=meta["root"],result=p.act(**args,job=job))
         if name=="list_sessions":
             return dict(project=project,branch=meta["branch"],
                         sessions=sessions.bindings(p,meta["branch"],args.get("task")))
@@ -99,10 +148,10 @@ class Hub:
             with p.db() as db:
                 counts=dict(db.execute("""SELECT state,count(*) FROM events WHERE seq IN
                     (SELECT max(seq) FROM events GROUP BY task) GROUP BY state"""))
-            models={}
-            for role in ("discuss","math","work"):
-                models[role],models[role+"_effort"]=role_settings(self.cfg,role)
-            return dict(meta,counts=counts,models=models)
+                models,overrides=ws.models(db,self.cfg)
+                return dict(meta,counts=counts,models=models,overrides=overrides,
+                            paused=ws.paused(db),queued=db.execute("SELECT count(*) FROM pending").fetchone()[0],
+                            usage=ws.usage(db,self.cfg))
         return dict(project=project,root=meta["root"],result=call_local(p,name,args))
 
 

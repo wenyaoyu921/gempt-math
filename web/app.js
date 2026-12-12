@@ -1,0 +1,218 @@
+"use strict";
+const $=q=>document.querySelector(q);
+const key=location.hash.slice(1);
+const esc=x=>String(x??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const paths={
+ home:"M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+ tasks:"M9 5h12M9 12h12M9 19h12M2 5l1 1 2-2M2 12l1 1 2-2M2 19l1 1 2-2",
+ queue:"M3 4h18M3 10h12M3 16h7M15 14v7l6-3.5z",
+ memory:"M12 6C8 3 5 3 2 4v15c4-1 7-1 10 2 3-3 6-3 10-2V4c-3-1-6-1-10 2v15",
+ models:"M4 6h9m4 0h3M4 12h3m4 0h9M4 18h9m4 0h3M13 4h4v4h-4zM7 10h4v4H7zM13 16h4v4h-4z",
+ usage:"M4 20V9M10 20V4M16 20v-7M22 20V7",
+ discuss:"M4 4h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9l-6 4v-4H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM7 9h10M7 13h6",
+ math:"M18 7V4H6l7 8-7 8h12v-3",work:"M7 6l-5 6 5 6m10-12 5 6-5 6m-4-15-2 18",
+ next:"M9 5l7 7-7 7",refresh:"M20 11a8 8 0 1 0-2 7M20 4v7h-7",
+ pause:"M8 5v14M16 5v14",play:"M6 4v16l13-8z",branch:"M6 3v12a3 3 0 1 0 3 3 3 3 0 0 0-3-3m0 0c10 0 12-4 12-6a3 3 0 1 0-3-3 3 3 0 0 0 3 3",
+ plus:"M5 12h14M12 5v14",arrow:"M6 18 18 6M7 6h11v11"
+};
+const icons=(name,n=18)=>`<svg class="icon" width="${n}" height="${n}" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]||paths.tasks}"/></svg>`;
+const tile=k=>`<span class="g ${esc(k)}">${icons(k,20)}</span>`;
+const pages={home:"项目总览",tasks:"任务记录",queue:"工作队列",memory:"项目记忆",models:"模型路由",usage:"调用统计"};
+const roles={discuss:"方案讨论",math:"数学推导",work:"工程执行"};
+const kinds={constraint:"硬约束",finding:"研究结论",preference:"偏好",lesson:"失败经验"};
+const states={running:"运行中",discussion:"讨论中",approved:"已决策",review:"待核查",done:"已完成",cancelled:"已取消",failed:"失败"};
+const verbs={...roles,report:"模型汇报",accept:"验收",decide:"用户决定",cancel:"取消",recover:"恢复"};
+const pill=(t,c="")=>`<span class="pill ${esc(c)}">${esc(t)}</span>`;
+const badge=s=>pill(states[s]||s,s);
+const num=n=>Number(n||0).toLocaleString("zh-CN");
+const when=t=>t?.slice(5,16)+" UTC";
+function taskTime(t){
+ if(t.state!=="running")return when(t.at);
+ const seconds=Math.max(0,Math.floor((Date.now()-Date.parse(t.at.replace(" ","T")+"Z"))/1000));
+ return "已登记运行 "+Math.floor(seconds/60)+" 分 "+seconds%60+" 秒";
+}
+const empty=(k,h,p)=>`<div class="empty">${tile(k)}<h3>${esc(h)}</h3><p>${esc(p)}</p></div>`;
+const link=(p,t)=>`<button class="link" data-page="${p}">${t} ${icons("next",14)}</button>`;
+const head=(title,p,action="")=>`<div class="section heading"><div><h1>${esc(title)}</h1><p>${esc(p)}</p></div>${action}</div>`;
+let state=null,page="home",task=null,request=0,locked=false,noticeTimer;
+const project=()=>$("#project").value;
+function toast(msg){
+  clearTimeout(noticeTimer);$("#notice").textContent=msg;$("#notice").hidden=false;
+  noticeTimer=setTimeout(()=>$("#notice").hidden=true,5000);
+}
+async function call(body){
+  const res=await fetch("/api",{method:"POST",headers:{"X-GemPT":key,"Content-Type":"application/json"},body:JSON.stringify(body)});
+  if(!res.ok)throw Error(res.status===403?"链接已失效，请从本机重新打开控制台":await res.text());
+  return res.json();
+}
+function nav(){
+  $("nav").innerHTML=Object.entries(pages).map(([k,v])=>`<button data-page="${k}" class="${page===k?'active':''}">${icons(k)}${v}${k==="queue"&&state?.queue.length?`<em>${state.queue.length}</em>`:""}</button>`).join("");
+  $("#crumb").innerHTML=`GemPT <span>/</span> <b>${pages[page]}</b>`;
+}
+function routes(){
+  return `<div class="modelset">${Object.entries(roles).map(([k,v])=>`<button class="model" data-route="${k}"><div class="modeltop">${tile(k)}<b>${v}</b>${icons("arrow",17)}</div><b class="modelname">${esc(state.models[k])}</b>
+    <div class="tags">${pill(state.models[k+"_effort"]||"默认",k)}<small>${state.overrides.includes(k)?"项目指定":k==="work"&&state.meta.access!=="work"?"只读项目 · 禁用":"跟随配置"}</small></div></button>`).join("")}</div>`;
+}
+function chart(){
+  const u=state.usage,max=Math.max(1,...u.trend.map(t=>t.calls));
+  return `<section class="card usage"><div class="section"><h2>今日调用</h2>${link("usage","统计")}</div>
+  <div class="between"><div class="big">${u.calls}<span> / ${u.limit} 次</span></div><small>还可派发 ${u.remaining} 次</small></div>
+  <div class="bars" aria-label="最近七天的调用数">${u.trend.map((t,i)=>{
+    const h=t.calls?Math.max(3,Math.round(66*t.calls/max)):0;
+    return `<div title="${esc(t.day)} · ${t.calls} 次"><svg viewBox="0 0 24 70" role="img" aria-label="${esc(t.day)} 调用 ${t.calls} 次">
+    <rect x="3" y="3" width="18" height="66" rx="5" fill="#ffffff14"/>
+    <rect x="3" y="${69-h}" width="18" height="${h}" rx="4" fill="${i===6?'#7ef0cf':'#5db5a1'}"/></svg>
+    <small>${i===6?"今天":esc(t.day.slice(5).replace("-","/"))}</small></div>`;
+  }).join("")}</div><div class="foot"><small>已记录 Token</small><b>${u.measured?num(u.tokens):"—"}</b></div></section>`;
+}
+function entries(rows,selected){
+  return rows.length?rows.map(t=>`<button data-task="${esc(t.task)}" class="entry ${selected&&state.task===t.task?'selected':''}">
+   <div class="grow"><b class="ellipsis">${esc(t.task)}</b><p class="ellipsis">${esc(t.title)}</p><small>${esc(taskTime(t))} · ${t.turns} 轮</small></div>${badge(t.state)}${icons("next",15)}</button>`).join(""):empty("tasks","暂无任务","在 Antigravity 中向 Gemini 提出第一项任务。");
+}
+function note(n,compact=false){
+  return `<div class="note"><div class="between"><div class="tags">${pill(kinds[n.kind])}${n.active?"":pill("待确认","pending")}</div><small>${esc(n.at.slice(5,10))}</small></div>
+    <p>${esc(compact&&n.body.length>75?n.body.slice(0,75)+"…":n.body)}</p>${compact?"":`<div class="between"><small>${n.task?esc(n.task)+" · #"+n.seq:"本机录入"}</small><div class="actions">${n.active?"":`<button class="primary" data-approve="${n.id}">确认保留</button>`}<button data-delete="${n.id}" class="warn">删除</button></div></div>`}</div>`;
+}
+function home(){
+ const s=state,m=s.meta;
+ return `<div class="heading"><div class="title"><h1>${esc(m.name)}</h1>${pill(m.access==="work"?"允许执行":"只读项目",m.access==="work"?"pending":"good")}
+   <span class="pill">${icons("branch",13)}${esc(m.branch)}</span>${s.paused?pill("已暂停派发","paused"):""}</div><p>${esc(m.root)}</p></div>
+   ${routes()}<div class="grid"><section class="card"><div class="section"><h2>最近任务</h2>${link("tasks","查看全部")}</div><div class="list">${entries(s.tasks.slice(0,6))}</div></section>
+   <div>${chart()}<section class="card"><div class="section"><h2>项目记忆</h2>${link("memory","管理")}</div>${s.notes.slice(0,2).map(n=>note(n,true)).join("")||empty("memory","暂无记忆","在这里确认要长期保留的项目经验。")}</section></div></div>`;
+}
+function event(e){
+  const a=e.audit;
+  let audit="";
+  if(a){
+    const details=[a.branch,a.sandbox,a.session_op,a.duration_ms!=null?(a.duration_ms/1000).toFixed(1)+" s":null,a.usage?num(a.usage.total)+" Token":null].filter(Boolean);
+    const lines=[a.thread_id?"线程 "+a.thread_id:"",a.turn_id?"轮次 "+a.turn_id:"",
+      a.memory_ids?.length?"注入记忆 #"+a.memory_ids.join("、#"):"",
+      ...(a.commands||[]).map((c,i)=>"["+i+"] 退出码 "+(c.exit_code??"—")+"  "+c.command+(c.later_patch?"  (之后又有补丁)":"")),
+      ...(a.files||[]).map(f=>f.path+"  SHA-256 "+(f.sha256||"未记录"))].filter(Boolean);
+    audit=`<p>${esc(details.join(" · "))}</p>${lines.length?`<details><summary>执行证据与会话</summary>${esc("\n"+lines.join("\n"))}</details>`:""}`;
+  }
+  return `<div class="event"><div class="tags"><b>#${e.seq} ${esc(verbs[e.action]||e.action)}</b>${badge(e.state)}<small>${esc(e.model)} · ${esc(when(e.at))}</small></div><p>${esc(e.note)}</p>${audit}</div>`;
+}
+function render(){
+ const s=state,u=s.usage;
+ nav();$("#pause").disabled=false;$("#pause").innerHTML=s.paused?icons("play",15)+" 恢复派发":icons("pause",15)+" 暂停派发";
+ let body="";
+ if(page==="home")body=home();
+ if(page==="models")body=head("模型路由","项目设置优先于 config.toml。切换后对下一次派发生效。")+routes()+
+ `<div class="card"><h2>协作边界</h2><div class="note"><h3>Gemini · 沟通与独立核查</h3><p>独立构思，再让讨论模型从另一角度提案。重大分歧由你决定。</p></div><div class="note"><h3>只读讨论与推导</h3><p>两个角色可以共用模型，但各自保留原生线程。讨论不会自动转为执行。</p></div><div class="note"><h3>执行与验收</h3><p>切换模型不会改变项目权限。工程执行需项目允许写入，完成后由 Gemini 核查命令和产物。</p></div></div>`;
+ if(page==="tasks")body=head("任务记录","按任务查看提问、决策、报告和执行证据。每项任务最多 "+s.rounds+" 轮。")+
+ `<div class="timeline"><div class="card"><div class="filters"><input id="filter" placeholder="搜索任务" aria-label="搜索任务"></div><div class="list scroll" id="rows">${entries(s.tasks,true)}</div></div>
+ <div class="card"><div class="section"><h2>${esc(s.task||"任务详情")}</h2></div>${s.timeline.map(event).join("")||"尚无事件"}</div></div>`;
+ if(page==="memory")body=head("项目记忆","仅已确认的内容会注入后续任务。独立方案讨论只带入硬约束。",`<button id="add" class="primary">${icons("plus")}新增记忆</button>`)+
+ `<div class="card"><div class="filters"><input id="filter" placeholder="搜索文本或来源任务" aria-label="搜索记忆"><select id="kind" aria-label="记忆种类"><option value="">全部类型</option>${options(kinds)}</select></div>
+ <div id="rows">${s.notes.map(n=>note(n)).join("")||empty("memory","还没有已保存的记忆","手动添加，或让 Gemini 从指定的任务报告中提出候选。")}</div></div>`;
+ if(page==="queue")body=head("工作队列",s.paused?"已暂停派发。运行中的轮次会继续完成。":"每次只启动一个就绪项。由 Gemini 在获准后调用 queue run，恢复排队不会启动模型。")+
+ `<div class="card"><div class="section"><h2>等待派发 · ${s.queue.length}</h2>${pill(s.paused?"派发暂停":"允许派发",s.paused?"paused":"good")}</div>${s.queue.map(j=>`<div class="note"><div class="title"><b>#${j.id} ${esc(j.task)}</b>${pill(j.stale?"绑定已失效":j.paused?"暂停":"就绪",j.stale?"bad":j.paused?"paused":"good")}</div><p>${esc(j.summary)}</p><div class="between"><small>${roles[j.role]} · ${esc(j.model)} · ${esc(when(j.at))}</small><div class="actions">${j.stale?"":`<button data-job="${j.id}" data-op="${j.paused?"resume":"pause"}">${j.paused?"恢复":"暂停"}</button>`}<button class="warn" data-job="${j.id}" data-op="cancel">取消</button></div></div></div>`).join("")||empty("queue","队列为空","可告诉 Gemini 将下一项工作加入队列，先不启动。")}</div><div class="card"><h2>正在运行</h2><div class="list">${s.tasks.some(t=>t.state==="running")?entries(s.tasks.filter(t=>t.state==="running")):empty("play","没有运行中的任务","暂停不强制终止进程，也不会回滚文件。")}</div></div>`;
+ if(page==="usage")body=head("调用统计",u.day+" · 按 UTC 自然日统计本项目派发，包含失败轮次。")+
+ `<div class="metrics">${[["已派发 / 每日上限",u.calls+" / "+u.limit],["报告了 Token 的轮次",u.measured+" / "+u.calls],["可估算成本的轮次",u.priced+" / "+u.calls]].map(x=>`<div class="card"><p>${x[0]}</p><div class="big">${x[1]}</div></div>`).join("")}</div>
+ <div class="grid"><section class="card"><h2>按模型统计</h2><table><thead><tr><th>角色</th><th>模型</th><th>调用</th><th>Token</th></tr></thead><tbody>${u.groups.map(g=>`<tr><td>${esc(roles[g.action]||g.action)}</td><td>${esc(g.model)}</td><td>${g.calls}</td><td>${g.measured?num(g.tokens):"—"}</td></tr>`).join("")}</tbody></table><div class="note"><h3>${u.estimated_usd===null?"未估算费用":"已计价部分约 $"+u.estimated_usd.toFixed(5)}</h3><p>只统计已回报用量。原生会话按本轮增量估算。可在配置中填写参考单价，金额不代表订阅账单或账号剩余额度。</p></div></section>${chart()}</div>`;
+ $("#content").innerHTML=body;
+}
+
+function options(map,selected){
+ return Object.entries(map).map(([k,v])=>`<option value="${esc(k)}" ${k===selected?"selected":""}>${esc(v)}</option>`).join("");
+}
+function filter(){
+ const input=$("#filter");if(!input||!state)return;
+ const q=input.value.toLowerCase();
+ $("#rows").innerHTML=page==="tasks"?entries(state.tasks.filter(t=>(t.task+" "+t.title).toLowerCase().includes(q)),true):
+ state.notes.filter(n=>(n.body+" "+n.task).toLowerCase().includes(q)&&(!$("#kind").value||n.kind===$("#kind").value)).map(n=>note(n)).join("")||"<p>没有匹配的记忆。</p>";
+}
+function modal(title,fields,submit,label="保存"){
+ const dialog=$("#edit");
+ dialog.innerHTML=`<form><h2>${esc(title)}</h2>${fields}<div class="actions"><button type="button" id="back">返回</button><button class="primary">${esc(label)}</button></div></form>`;
+ $("#back").onclick=()=>dialog.close();
+ $("#edit form").onsubmit=event=>{
+  event.preventDefault();const data=Object.fromEntries(new FormData(event.currentTarget));
+  dialog.close();submit(data);
+ };
+ dialog.showModal();
+}
+function modelEditor(role){
+ const m=state.models;
+ const presets=[...new Set([...Object.keys(roles).map(k=>m[k]),...state.tasks.map(t=>t.model)].filter(Boolean))];
+ modal(roles[role]+" · 模型",`<p>使用当前账号可用的模型 ID。列表来自项目配置及历史，保存时不调用模型验证。排队项若变更模型需重新入队。</p>
+ <label for="model">模型 ID</label><input required name="model" id="model" list="choices" maxlength="128" autocomplete="off" value="${esc(m[role])}">
+ <datalist id="choices">${presets.map(s=>`<option value="${esc(s)}"></option>`).join("")}</datalist>
+ <label for="effort">推理强度</label><input id="effort" name="effort" list="efforts" maxlength="32" placeholder="沿用 CLI 默认" value="${esc(m[role+"_effort"])}">
+ <datalist id="efforts"><option value="low"></option><option value="medium"></option><option value="high"></option><option value="xhigh"></option></datalist>
+ ${state.overrides.includes(role)?'<button type="button" id="reset" class="link">恢复跟随配置</button>':""}`,
+ data=>change({action:"route",role,...data}));
+ if($("#reset"))$("#reset").onclick=()=>{$("#edit").close();change({action:"route",role,model:null})};
+}
+function connected(ok){
+ document.body.classList.toggle("off",!ok);
+ $("#status").textContent=ok?"本机已连接 · "+new Date().toLocaleTimeString("zh-CN",{hour12:false}):"连接已中断";
+}
+async function change(data){
+ if(locked||!state||state.meta.project!==project())return;
+ locked=true;request++;$("#project").disabled=true;$("#refresh").disabled=true;
+ try{
+  const result=await call({...data,project:project(),binding:state.meta.binding,task:page==="tasks"?task:""});
+  if(result.meta.project===project()){state=result;render();toast("已更新本机设置")}
+ }catch(e){toast(e.message)}finally{locked=false;$("#project").disabled=false;$("#refresh").disabled=false}
+}
+async function refresh(force=false){
+ if(!project()||locked)return;
+ if(!force&&($("#edit").open||document.hidden||$("#filter")?.value||$("#kind")?.value||$("details[open]")))return;
+ const tick=++request;
+ try{
+  const next=await call({action:"snapshot",project:project(),task:page==="tasks"?task:""});
+  if(tick!==request||locked||$("#edit").open||next.meta.project!==project())return;
+  connected(true);
+  if(force||next.tasks.some(t=>t.state==="running")||JSON.stringify(state)!==JSON.stringify(next)){
+   const q=force?"":$("#filter")?.value,kind=force?"":$("#kind")?.value;
+   const pos=$(".scroll")?.scrollTop;
+   state=next;render();
+   if(q&&$("#filter"))$("#filter").value=q;
+   if(kind&&$("#kind"))$("#kind").value=kind;
+   if(q||kind)filter();
+   if(pos&&$(".scroll"))$(".scroll").scrollTop=pos;
+  }
+ }catch(e){
+  if(tick!==request)return;connected(false);
+  if(force||state){state=null;$("#pause").disabled=true;$("#content").innerHTML=empty("refresh","无法读取项目",e.message)}
+ }
+}
+async function start(){
+ try{
+  const projects=await call({action:"projects"});
+  const prev=project();
+  $("#project").innerHTML=options(Object.fromEntries(projects.map(p=>[p.project,p.name])),prev);
+  if(project()!==prev){request++;state=null;task=null;$("#pause").disabled=true;$("#content").textContent="正在切换项目…"}
+  if(!projects.length){state=null;task=null;$("#pause").disabled=true;nav();
+   $("#project").innerHTML='<option value="">暂无项目</option>';connected(true);
+   $("#content").innerHTML=empty("home","还没有已登记项目","先由本机 Codex 或用户使用 projects.py 登记可信的 Git 根目录，再刷新。");return;
+  }
+  await refresh(true);
+ }catch(e){connected(false);$("#content").innerHTML=empty("refresh","无法连接控制台",e.message)}
+}
+$("#project").onchange=()=>{request++;state=null;task=null;$("#content").innerHTML="<p>读取中…</p>";$("#pause").disabled=true;nav();refresh(true)};
+$("#refresh").innerHTML=icons("refresh",15)+" 刷新";
+$("#refresh").onclick=start;
+$("#pause").onclick=()=>modal(state.paused?"恢复派发":"暂停派发","<p>此设置作用于当前项目。运行中的轮次会继续完成。恢复后不会自动调用模型。</p>",()=>change({action:"dispatch_pause",paused:!state.paused}),"确认");
+document.addEventListener("input",e=>{if(["filter","kind"].includes(e.target.id))filter()});
+document.addEventListener("click",e=>{
+ const b=e.target.closest("button");if(!b||!state||locked)return;
+ const d=b.dataset;
+ if(d.page||d.task){page=d.page||"tasks";task=d.task||null;nav();if(page==="tasks"){refresh(true)}else{render();refresh(true)}return}
+ if(d.route)modelEditor(d.route);
+ if(b.id==="add")modal("新建项目记忆",`<p>确认的内容可提供给后续模型。请勿保存密钥、账号或个人敏感信息。</p>
+ <label for="newkind">记忆类型</label><select id="newkind" name="kind">${options(kinds,"finding")}</select><label for="body">简短说明</label>
+ <textarea id="body" name="body" required maxlength="600" rows="5"></textarea>`,data=>change({action:"add",...data}),"确认保存");
+ if(d.approve||d.delete){
+  const id=Number(d.approve||d.delete),n=state.notes.find(x=>x.id===id);
+  modal(d.approve?"确认用于后续任务":"从项目记忆中删除",`<p>${esc(n.body)}</p><p>不改动历史事件、证据或已有原生会话。</p>`,()=>change({action:d.approve?"approve":"delete",id}),"确认");
+ }
+ if(d.job){
+  const run=()=>change({action:"job",op:d.op,id:Number(d.job)});
+  if(d.op==="cancel")modal("取消排队","<p>移除该等待项，保留已有的任务历史。</p>",run,"确认取消");
+  else run();
+ }
+});
+nav();start();setInterval(()=>refresh(),5000);

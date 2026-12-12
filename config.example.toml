@@ -10,3 +10,9 @@ daily = 20
 rounds = 6
 timeout = 600
 chars = 48000
+
+# Optional USD per million tokens. Uncomment only with your own actual rates.
+# [prices."your-model-id"]
+# input = 0.0
+# cached = 0.0
+# output = 0.0

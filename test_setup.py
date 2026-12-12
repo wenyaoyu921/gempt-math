@@ -15,7 +15,7 @@ class Install(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.app = Path(tmp.name)/"bridge"
         self.app.mkdir()
-        for file in ("gempt.py", "evidence.py", "git_audit.py", "config.example.toml", "GEMINI.md"):
+        for file in ("workspace.py","gempt.py", "evidence.py", "git_audit.py", "config.example.toml", "GEMINI.md"):
             shutil.copy(s.APP/file, self.app)
         self.root = self.app.parent/"中文 空格"/"gempt-test"
         self.path = self.root/".agents"/"mcp_config.json"

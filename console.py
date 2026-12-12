@@ -1,0 +1,144 @@
+"""GemPT console. Local, token-protected, with no model-launch or workspace-write endpoint."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import json
+import secrets
+import sqlite3
+import webbrowser
+
+from evidence import redact
+from gempt import Project, load_config, require
+from projects import Registry
+import workspace as ws
+
+APP=Path(__file__).resolve().parent
+ASSETS={"/":("index.html","text/html"),"/app.js":("app.js","text/javascript"),"/style.css":("style.css","text/css")}
+
+
+def snapshot(p,meta,task):
+    with p.db() as db:
+        db.execute("BEGIN")
+        models,overrides=ws.models(db,p.cfg)
+        jobs=ws.queued(db,meta["binding"])
+        notes=ws.memories(db,include_pending=True)
+        tasks=[dict(r) for r in db.execute("""SELECT e.seq,e.task,e.state,e.at,e.model,
+            (SELECT substr(first.note,1,110) FROM events first WHERE first.task=e.task
+            ORDER BY first.seq LIMIT 1) AS title,
+            (SELECT count(*) FROM events c WHERE c.task=e.task AND c.state='running') AS turns
+            FROM events e WHERE seq IN (SELECT max(seq) FROM events GROUP BY task)
+            ORDER BY e.seq DESC""")]
+        for t in tasks:
+            t["title"]=redact(t["title"],110)
+        if task is None and tasks:
+            task=tasks[0]["task"]
+        timeline=[]
+        if task:
+            for r in db.execute("""SELECT e.*,a.payload FROM events e LEFT JOIN audits a
+                                  ON e.seq=a.report_seq WHERE e.task=? ORDER BY e.seq DESC""",(task,)):
+                item=dict(r)
+                audit=json.loads(item.pop("payload") or "{}")
+                item["note"]=redact(item["note"],16000)
+                if audit:
+                    item["audit"]={k:audit.get(k) for k in (
+                        "role","effort","duration_ms","usage","usage_source","exit_code","turn_completed",
+                        "session_op","thread_id","turn_id","memory_ids","sandbox","estimated_usd","branch")}
+                    item["audit"]["commands"]=[{k:c.get(k) for k in ("command","exit_code","status","later_patch")}
+                                               for c in audit.get("commands",[])]
+                    item["audit"]["files"]=[{k:f.get(k) for k in ("path","sha256")} for f in audit.get("files",[])]
+                timeline.append(item)
+        return dict(meta=meta,models=models,overrides=overrides,queue=jobs,paused=ws.paused(db),notes=notes,
+                    usage=ws.usage(db,p.cfg),tasks=tasks,task=task,timeline=timeline,rounds=p.cfg["rounds"])
+
+
+def api(reg,cfg,args):
+    require(isinstance(args,dict),"Expected an object")
+    action=args.get("action")
+    if action=="projects":
+        return [reg.public(r) for r in reg.rows() if r["active"]]
+    key=args.get("project")
+    require(isinstance(key,str) and any(r["id"]==key for r in reg.rows()),"Select a registered project")
+    meta=reg.resolve(key)
+    p=Project(Path(meta["root"]),cfg,home=reg.home)
+    task=args.get("task")
+    require(task is None or isinstance(task,str),"Invalid task")
+    if action!="snapshot":
+        require(meta["binding"]==args.get("binding"),"项目或分支已变更，请刷新")
+        with p.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if action=="route":
+                require("model" in args,"Missing model")
+                ws.set_route(db,args.get("role"),args["model"],args.get("effort",""))
+            elif action=="add":
+                ws.add_memory(db,args.get("kind"),args.get("body"),confirmed=True)
+            elif action in ("approve","delete"):
+                ws.review_memory(db,args.get("id"),action)
+            elif action=="dispatch_pause":
+                ws.pause(db,args.get("paused"))
+            elif action=="job":
+                ws.control_job(db,args.get("id"),args.get("op"),meta["binding"])
+            else:
+                raise ValueError("Unsupported operation")
+    return snapshot(p,meta,task)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*args):
+        pass
+
+    def respond(self,status,raw,kind="text/plain"):
+        self.send_response(status)
+        self.send_header("Content-Type",kind+"; charset=utf-8")
+        self.send_header("Cache-Control","no-store")
+        self.send_header("Content-Length",str(len(raw)))
+        self.send_header("Referrer-Policy","no-referrer")
+        self.send_header("X-Content-Type-Options","nosniff")
+        self.send_header("Content-Security-Policy","default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        if self.headers.get("Host")!=self.server.local or self.path not in ASSETS:
+            return self.respond(404,b"Not found")
+        path,mime=ASSETS[self.path]
+        self.respond(200,(APP/"web"/path).read_bytes(),mime)
+
+    def do_POST(self):
+        if (self.path!="/api" or self.headers.get("Host")!=self.server.local
+                or self.headers.get("Origin")!="http://"+self.server.local
+                or self.headers.get_content_type()!="application/json"
+                or not secrets.compare_digest(self.headers.get("X-GemPT","").encode(),self.server.key.encode())):
+            return self.respond(403,b"Forbidden")
+        try:
+            size=int(self.headers.get("Content-Length",0))
+            require(0<size<=16000,"Invalid request size")
+            data=api(self.server.reg,self.server.cfg,json.loads(self.rfile.read(size)))
+            self.respond(200,json.dumps(data,ensure_ascii=False).encode(),"application/json")
+        except (ValueError,TypeError,KeyError,sqlite3.Error,OSError) as exc:
+            self.respond(400,redact(str(exc),220).encode())
+
+
+def server(reg,cfg):
+    srv=ThreadingHTTPServer(("127.0.0.1",0),Handler)
+    srv.local="127.0.0.1:"+str(srv.server_port)
+    srv.key=secrets.token_urlsafe(32)
+    srv.reg,srv.cfg=reg,cfg
+    return srv
+
+
+def main():
+    cfg=APP/"config.toml"
+    if not cfg.is_file():
+        raise SystemExit("Run GemPT-Setup.cmd first.")
+    with server(Registry(),load_config(cfg)) as srv:
+        url="http://"+srv.local+"/#"+srv.key
+        print("GemPT / private local URL. Do not share. Ctrl+C to exit.",flush=True)
+        print(url,flush=True)
+        webbrowser.open(url)
+        try:
+            srv.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__=="__main__":
+    main()

@@ -206,7 +206,7 @@ class InstallerTest(unittest.TestCase):
         self.app=self.home/"app"
         self.app.mkdir()
         import shutil
-        for name in ("hub.py","sessions.py","native.py","gempt.py","git_audit.py","evidence.py","projects.py","HUB_RULES.md"):
+        for name in ("hub.py","sessions.py","native.py","workspace.py","gempt.py","git_audit.py","evidence.py","projects.py","HUB_RULES.md"):
             shutil.copy(Path(__file__).parent/name,self.app/name)
         shutil.copy(Path(__file__).parent/"config.example.toml",self.app/"config.toml")
         shutil.copytree(Path(__file__).parent/"skills",self.app/"skills")
@@ -219,7 +219,7 @@ class InstallerTest(unittest.TestCase):
 
     def test_zero_bytes_and_repeat(self):
         self.cfg.touch()
-        self.assertIn("0.4.1, 8 tools, act.session, discuss",self.setup_hub())
+        self.assertIn("0.5.0, 10 tools, act.session, discuss",self.setup_hub())
         self.assertIn("gempt-deliberate",self.skill.read_text(encoding="utf8"))
         self.assertNotIn("Updated:",self.setup_hub())
         self.assertEqual(len(list(self.base.glob("*.bak"))),1)

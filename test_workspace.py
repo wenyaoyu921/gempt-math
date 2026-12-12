@@ -1,0 +1,246 @@
+"""Exercise project controls with disposable Git roots. No real GPT calls."""
+from http.client import HTTPConnection
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+import console
+import evidence
+from gempt import Project
+from hub import Hub
+import launch
+from projects import Registry
+
+
+class Controls(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base=Path(tmp.name).resolve()
+        self.reg=Registry(base/"state")
+        self.root=base/"实验 A"
+        self.cfg=dict(math="reason",work="writer",math_effort="high",daily=8,rounds=5,timeout=10,chars=24000)
+        for key,root in [("alpha",self.root),("beta",base/"other")]:
+            subprocess.run(["git","init","-q",str(root)],check=True)
+            self.reg.add(key,key,root,work=key=="alpha")
+        self.calls=[]
+        self.hub=Hub(self.cfg,self.reg,self.fake)
+        self.sel=self.select("alpha")
+        self.p=Project(self.root,self.cfg,self.fake,self.reg.home)
+
+    def fake(self,root,model,role,prompt,timeout,effort,record):
+        self.calls.append((model,role,json.loads(prompt.split("\n",1)[1]),effort))
+        record.update(usage=dict(input=90,cached=10,output=15,total=105),exit_code=0,turn_completed=True)
+        return "mock report"
+
+    def select(self,key):
+        return dict(project=key,binding=self.reg.resolve(key)["binding"])
+
+    def ui(self,action="snapshot",**data):
+        return console.api(self.reg,self.cfg,dict(self.sel,action=action,**data))
+
+    def queue(self,op="list",**data):
+        return self.hub.dispatch("queue",dict(self.sel,op=op,**data))
+
+    def add(self,task="a",role="math",version=0):
+        return self.queue("add",task=task,role=role,note="question",version=version)["id"]
+
+    def wait(self,task):
+        for i in range(250):
+            rows=self.p.history(task)
+            if rows and rows[-1]["state"]!="running":
+                return rows[-1]
+            time.sleep(.02)
+        self.fail("No report")
+
+    def test_proposal_requires_user_review(self):
+        row=self.p.act("a",0,"math","ask",False)
+        prop=dict(self.sel,op="propose",kind="lesson",body="skip dense inverse",task="a",seq=row["seq"])
+        with self.assertRaises(ValueError):
+            self.hub.dispatch("memory",dict(prop,seq=row["seq"]+100))
+        proposed=self.hub.dispatch("memory",prop)
+        self.assertFalse(proposed["confirmed"])
+        self.assertEqual(self.hub.dispatch("memory",dict(self.sel,op="search"))["memories"],[])
+        self.p.act("b",0,"math","ask",False)
+        self.assertFalse(self.calls[-1][2]["confirmed_notes"])
+        self.ui("approve",id=proposed["id"])
+        self.assertEqual(self.hub.dispatch("memory",dict(self.sel,op="search",query="inverse"))["memories"][0]["task"],"a")
+        self.assertFalse(self.hub.dispatch("memory",dict(self.select("beta"),op="search"))["memories"])
+        self.ui("add",kind="constraint",body="2 GB")
+        self.p.act("c",0,"discuss","ask",False)
+        self.assertEqual([m["body"] for m in self.calls[-1][2]["confirmed_notes"]],["2 GB"])
+        row=self.p.act("d",0,"math","ask",False)
+        self.assertEqual(len(self.calls[-1][2]["confirmed_notes"]),2)
+        self.assertIn(proposed["id"],self.p.evidence("d",row["seq"])["memory_ids"])
+        self.ui("delete",id=proposed["id"])
+        self.assertEqual(len(self.ui()["notes"]),1)
+        self.assertEqual(len(self.p.history("a")),2)
+
+    def test_invalid_memory_and_no_mcp_approval(self):
+        with self.assertRaises(ValueError):
+            self.ui("add",kind="finding",body="password=secret123")
+        with self.assertRaises(ValueError):
+            self.hub.dispatch("memory",dict(self.sel,op="approve",id=3))
+        for n in range(7):
+            self.ui("add",kind="constraint",body=str(n)+"a"*590)
+        with self.assertRaisesRegex(ValueError,"Consolidate"):
+            self.p.act("a",0,"discuss","ask",False)
+        self.assertFalse(self.calls)
+
+    def test_model_change_scoped_next_dispatch(self):
+        self.ui("route",role="math",model="reason-next",effort="medium")
+        self.assertEqual(self.ui()["models"]["discuss"],"reason-next")
+        self.assertEqual(self.hub.dispatch("project_status",dict(project="beta"))["models"]["math"],"reason")
+        self.p.act("a",0,"math","ask",False)
+        self.assertEqual(self.calls[-1][0],"reason-next")
+        self.assertEqual(self.calls[-1][3],"medium")
+        self.ui("route",role="math",model=None)
+        self.assertEqual(self.ui()["models"]["math"],"reason")
+        for bad in ["--bad","oops space",123]:
+            with self.assertRaises(ValueError):
+                self.ui("route",role="math",model=bad)
+
+    def test_queue_serial_wait_pause_resume_and_cancel(self):
+        first=self.add()
+        second=self.add("b","discuss")
+        self.assertEqual(self.ui()["usage"]["calls"],0)
+        self.assertFalse(self.calls)
+        self.hub=Hub(self.cfg,Registry(self.reg.home),self.fake)
+        with self.assertRaisesRegex(ValueError,"first"):
+            self.queue("run",id=second)
+        self.ui("job",op="pause",id=first)
+        with self.assertRaisesRegex(ValueError,"paused"):
+            self.queue("run",id=first)
+        self.queue("run",id=second)
+        report=self.wait("b")
+        self.assertEqual(report["state"],"discussion")
+        self.assertEqual(self.p.evidence("b",report["seq"])["queue_id"],second)
+        self.queue("resume",id=first)
+        self.queue("cancel",id=first)
+        self.assertFalse(self.queue()["items"])
+        self.assertEqual(len(self.calls),1)
+        self.assertFalse(self.p.history("a"))
+        with self.assertRaises(ValueError):
+            self.queue("run",id=second)
+
+    def test_queue_atomic_rejections(self):
+        ident=self.add()
+        with self.assertRaises(ValueError):
+            self.add()
+        with self.assertRaisesRegex(ValueError,"queued"):
+            self.p.act("a",0,"math","bypass",False)
+        self.ui("dispatch_pause",paused=True)
+        with self.assertRaisesRegex(ValueError,"paused"):
+            self.queue("run",id=ident)
+        with self.assertRaisesRegex(ValueError,"paused"):
+            self.p.act("z",0,"math","ask",False)
+        self.ui("dispatch_pause",paused=False)
+        self.ui("route",role="math",model="new")
+        with self.assertRaisesRegex(ValueError,"Model changed"):
+            self.queue("run",id=ident)
+        self.ui("route",role="math",model=None)
+        self.cfg["daily"]=1
+        self.p.act("x",0,"math","ask",False)
+        with self.assertRaisesRegex(ValueError,"Daily"):
+            self.queue("run",id=ident)
+        self.assertEqual(self.queue()["items"][0]["id"],ident)
+
+    def test_queue_rechecks_role_and_binding(self):
+        self.p.act("a",0,"discuss","ask",False)
+        with self.assertRaises(ValueError):
+            self.add("a","work",2)
+        ident=self.add("code","work")
+        old=self.sel
+        self.reg.change("alpha","read-only")
+        self.sel=self.select("alpha")
+        self.assertTrue(self.queue()["items"][0]["stale"])
+        with self.assertRaises(ValueError):
+            self.queue("run",id=ident)
+        with self.assertRaises(ValueError):
+            self.add("code2","work")
+        with self.assertRaises(ValueError):
+            console.api(self.reg,self.cfg,dict(old,action="dispatch_pause",paused=True))
+        self.queue("cancel",id=ident)
+        self.assertFalse(self.p.history("code"))
+
+    def test_usage_accounting(self):
+        self.cfg["prices"]={"reason":dict(input=10,cached=1,output=20)}
+        self.p.act("a",0,"math","ask",False)
+        with patch.object(self.p,"run",side_effect=TimeoutError()):
+            self.p.act("b",0,"math","ask",False)
+        stats=self.ui()["usage"]
+        self.assertEqual((stats["calls"],stats["measured"],stats["priced"],stats["tokens"]),(2,1,1,105))
+        self.assertAlmostEqual(stats["estimated_usd"],1110/1_000_000)
+        self.assertEqual(stats["trend"][-1]["calls"],2)
+        self.assertEqual(len(stats["trend"]),7)
+        record={}
+        evidence.collect(record,b'{"type":"turn.completed","usage":{"input_tokens":35,"cached_input_tokens":12,"output_tokens":6}}',b"",0)
+        self.assertEqual(record["usage"]["total"],41)
+        self.assertIsNone(evidence.token_counts({"input_tokens":1,"output_tokens":2,"cached_input_tokens":3}))
+
+    def test_concurrent_run_only_once(self):
+        ident=self.add()
+        from concurrent.futures import ThreadPoolExecutor
+        def run(_):
+            try:
+                self.queue("run",id=ident)
+                return True
+            except ValueError:
+                return False
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sum(pool.map(run,range(2))),1)
+        self.wait("a")
+        self.assertEqual(len(self.calls),1)
+
+    def test_launcher_refuses_active_worker(self):
+        with self.p.db() as db:
+            db.execute("INSERT INTO events(task,action,note,state) VALUES('x','math','q','running')")
+        with self.assertRaisesRegex(ValueError,"Running"):
+            launch.check_idle(self.reg.home)
+
+    def test_fast_forward_guards(self):
+        with patch("launch.git",return_value="main") as git:
+            with self.assertRaises(ValueError):
+                launch.update()
+            self.assertEqual(git.call_count,1)
+        with patch("launch.git",side_effect=[launch.BRANCH," M local"]):
+            with self.assertRaisesRegex(ValueError,"Local changes"):
+                launch.update()
+        with patch("launch.git",side_effect=[launch.BRANCH,"","https://other.example/repo"]):
+            with self.assertRaisesRegex(ValueError,"origin"):
+                launch.update()
+
+    def test_console_http_scope(self):
+        with console.server(self.reg,self.cfg) as server:
+            worker=threading.Thread(target=server.serve_forever,daemon=True)
+            worker.start()
+            try:
+                def request(path="/api",payload=None,**changes):
+                    headers={"Content-Type":"application/json","X-GemPT":server.key,"Origin":"http://"+server.local}
+                    headers.update(changes)
+                    conn=HTTPConnection(server.local,timeout=6)
+                    try:
+                        conn.request("GET" if payload is None else "POST",path,
+                                     json.dumps(payload) if payload is not None else None,headers)
+                        res=conn.getresponse()
+                        return res.status,res.read()
+                    finally:
+                        conn.close()
+                for path in ("/","/app.js","/style.css"):
+                    self.assertEqual(request(path)[0],200)
+                self.assertEqual(request("/config.toml")[0],404)
+                self.assertEqual(request(payload={"action":"projects"},Origin="http://other.local")[0],403)
+                self.assertEqual(request(payload={"action":"projects"},**{"X-GemPT":"bad"})[0],403)
+                self.assertEqual(request(payload=dict(self.sel,action="work"))[0],400)
+                status,data=request(payload=dict(self.sel,action="snapshot"))
+                self.assertEqual(status,200)
+                self.assertEqual(json.loads(data)["meta"]["project"],"alpha")
+                self.assertFalse(self.calls)
+            finally:
+                server.shutdown()
+                worker.join(3)

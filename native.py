@@ -65,7 +65,7 @@ class Client:
         self.timer.daemon=True
         self.timer.start()
         try:
-            self.request("initialize",dict(clientInfo=dict(name="gempt",version="0.4.1"),capabilities={}))
+            self.request("initialize",dict(clientInfo=dict(name="gempt",version="0.5.0"),capabilities={}))
             self.send(dict(method="initialized",params={}))
             return self
         except BaseException:
@@ -207,11 +207,12 @@ class Client:
                 require(turn,"Missing turn ID")
                 record["turn_id"]=turn
                 break
-            if msg.get("method") in ("item/completed","turn/completed"):
+            if msg.get("method") in ("item/completed","turn/completed","thread/tokenUsage/updated"):
                 require(len(early)<128,"Too many early notifications")
                 early.append(msg)
         final=""
         lines=[]
+        baseline=None
         try:
             while True:
                 msg=early.pop(0) if early else self.recv()
@@ -219,6 +220,19 @@ class Client:
                 if data.get("threadId")!=ident:
                     continue
                 method=msg.get("method")
+                if method=="thread/tokenUsage/updated" and data.get("turnId")==turn:
+                    usage=data.get("tokenUsage") or {}
+                    total=evidence.token_counts(usage.get("total"))
+                    last=evidence.token_counts(usage.get("last"))
+                    if total and last:
+                        # Native totals cover the thread. Subtract the pre-turn baseline once.
+                        if baseline is None and all(total[k]>=last[k] for k in total):
+                            baseline={k:total[k]-last[k] for k in total}
+                        if baseline is not None and all(total[k]>=baseline[k] for k in total):
+                            delta={k:total[k]-baseline[k] for k in total}
+                            if delta["input"]>=delta["cached"]:
+                                record.update(usage=delta,usage_source="native-delta")
+                    continue
                 if method=="turn/completed" and data["turn"]["id"]==turn:
                     end=data["turn"]
                     require(end.get("status")=="completed", "Codex turn did not complete: "+

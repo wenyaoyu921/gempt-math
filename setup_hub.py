@@ -30,7 +30,7 @@ def probe(entry):
     info=replies[1]["serverInfo"]
     check(info["name"]==SERVICE,"Wrong MCP server")
     tools={t["name"]:t for t in replies[2]["tools"]}
-    check({"list_sessions","list_projects","register_project","select_project","project_status","history","act","evidence"}
+    check({"memory","queue","list_sessions","list_projects","register_project","select_project","project_status","history","act","evidence"}
           <= tools.keys(),"Missing hub tools")
     props=tools["act"]["inputSchema"]["properties"]
     check("native" in props.get("session",{}).get("enum",[]),
@@ -61,8 +61,9 @@ def install(base, remove=False, app=APP):
     # Recognize complete, unmodified rules from 0.3 and the first 0.4 preview.
     legacy=text.split("<!-- gempt-hub-native-v1 -->",1)[0].rstrip().splitlines()
     preview=text.split("<!-- gempt-hub-coordinator-v1 -->",1)[0].rstrip().splitlines()
+    released=text.split("<!-- gempt-console-v1 -->",1)[0].rstrip().splitlines()
     prev_hash=hashlib.sha256("\n".join(prev_text or []).encode()).hexdigest()
-    check(prev_text is None or prev_text in (current,legacy,preview) or prev_hash==COORDINATOR_V1,
+    check(prev_text is None or prev_text in (current,legacy,preview,released) or prev_hash==COORDINATOR_V1,
           "Different gempt-hub.md found. No changes.")
     # Preflight both instruction files before touching the MCP configuration.
     check(skill.parent.resolve()==base.resolve()/"skills"/SKILL,
