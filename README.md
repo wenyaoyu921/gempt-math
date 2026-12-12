@@ -15,6 +15,8 @@ Copy-Item config.example.toml config.toml
 notepad config.toml
 ```
 
+示例使用 gpt-6.3-astra（high）和 gpt-6.2-sol（medium）。旧配置可在顶层添加 `math_effort = "high"` 和 `work_effort = "medium"`。省略强度或设为空字符串会沿用 CLI 默认行为。使用前核对账号权限以及模型支持的强度。
+
 在 config.toml 的 math 和 work 中分别填本机可用的推理模型 ID 与执行模型 ID。空值拒绝派单。确认 CLI 支持 --ignore-user-config、--ephemeral、-m、-s 和 -o。使用默认登录方式，依赖自定义 provider 的配置需要另行适配。修改模型后重启 MCP 服务。
 
 将下列项目合并到宿主的 MCP 配置，按实际环境替换三个路径。建议 command 使用 Python 可执行文件的绝对路径。每个项目仅启用对应的服务实例。

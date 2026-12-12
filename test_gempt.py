@@ -66,6 +66,7 @@ class Test(unittest.TestCase):
     def test_cli(self):
         self.p.run=__import__("gempt").execute
         def cli(cmd,**kw):
+            self.assertNotIn("-c",cmd)
             self.assertEqual(cmd[cmd.index("-s")+1],"read-only")
             Path(cmd[cmd.index("-o")+1]).write_text("ok")
             return subprocess.CompletedProcess(cmd,0)
@@ -112,3 +113,31 @@ class Test(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"model"):
             self.act("math")
         self.assertEqual(self.p.history(),[])
+
+    def test_effort_by_role(self):
+        from gempt import execute
+        import tomllib
+        self.cfg.update(tomllib.loads(Path("config.example.toml").read_text()))
+        self.p.run = execute
+        commands = []
+        def cli(cmd, **kw):
+            commands.append(cmd)
+            Path(cmd[cmd.index("-o")+1]).write_text("ok")
+            return subprocess.CompletedProcess(cmd, 0)
+        with patch("gempt.shutil.which", return_value="codex"), patch("gempt.subprocess.run", side_effect=cli):
+            self.act("math")
+            self.act("decide")
+            self.act("work")
+        self.assertEqual(len(commands), 2)
+        for cmd, role, sandbox in zip(commands, ("math","work"), ("read-only","workspace-write")):
+            self.assertEqual(cmd[cmd.index("-s")+1], sandbox)
+            self.assertEqual(cmd[cmd.index("-m")+1], self.cfg[role])
+            self.assertEqual(cmd[cmd.index("-c")+1],
+                             "model_reasoning_effort="+json.dumps(self.cfg[role+"_effort"]))
+            self.assertEqual(cmd[-1], "-")
+
+    def test_invalid_effort(self):
+        self.cfg["math_effort"] = "high extra"
+        with self.assertRaisesRegex(ValueError, "math_effort"):
+            self.act("math")
+        self.assertFalse(self.p.history())

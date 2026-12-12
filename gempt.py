@@ -20,7 +20,7 @@ def require(ok, message):
     if not ok:
         raise ValueError(message)
 
-def execute(root, model, role, prompt, timeout):
+def execute(root, model, role, prompt, timeout, effort=""):
     exe = shutil.which("codex")
     require(exe, "Codex CLI missing")
     sandbox = "read-only" if role == "math" else "workspace-write"
@@ -28,6 +28,8 @@ def execute(root, model, role, prompt, timeout):
         result = Path(tmp) / "reply.txt"
         cmd = [exe, "exec", "--ignore-user-config", "--ephemeral", "-m", model,
                "-s", sandbox, "-o", str(result), "-"]
+        if effort:
+            cmd[-1:-1] = ["-c", f"model_reasoning_effort={json.dumps(effort)}"]
         proc = subprocess.run(cmd, cwd=root, input=prompt.encode(), timeout=timeout,
                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         require(proc.returncode == 0 and result.is_file(),
@@ -89,6 +91,9 @@ class Project:
             role = ([r["action"] for r in rows if r["state"]=="running"][-1]
                     if action=="retry" else action)
             model = self.cfg[role]
+            effort = self.cfg.get(role + "_effort", "")
+            require(isinstance(effort, str) and re.fullmatch(r"[a-z0-9_-]{0,32}", effort),
+                    f"Invalid {role}_effort")
             require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*",model), "Configure model ID")
             used = db.execute("""SELECT count(*) FROM events WHERE state='running'
                                AND date(at)=date('now')""").fetchone()[0]
@@ -110,7 +115,7 @@ class Project:
                              (task,role,note,model)).lastrowid
         def worker():
             try:
-                report = self.run(self.root,model,role,prompt,self.cfg["timeout"])
+                report = self.run(self.root,model,role,prompt,self.cfg["timeout"],effort)
                 end = "discussion" if role=="math" else "review"
             except Exception as exc:
                 report = str(exc) if isinstance(exc,ValueError) else type(exc).__name__

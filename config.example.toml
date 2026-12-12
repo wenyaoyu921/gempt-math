@@ -1,6 +1,8 @@
-# Fill exact model IDs supported by your Codex CLI. No fallback.
-math = ""
-work = ""
+# Verify example model IDs supported by your Codex CLI. No fallback.
+math = "gpt-6.3-astra"
+math_effort = "high"
+work = "gpt-6.2-sol"
+work_effort = "medium"
 daily = 20
 rounds = 6
 timeout = 600
