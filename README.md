@@ -3,6 +3,10 @@ ywy's  AI-based project
 
 GemPT 是一个本地 MCP 服务。Gemini 负责对话和验收，Codex CLI 按角色运行只读数学讨论或可写工程任务。用 SQLite 保存跨会话的任务和决策。此版本是离线测试过的原型，真实宿主和模型需自行联调。
 
+## 0.2 版本升级
+
+已部署的项目请让 Gemini 按 [P0 升级与验收](P0.md) 操作。新版的 work 报告需要命令与文件证据才能 accept。旧历史和决定仍可读取，旧实验需要重新补证。Git 审计来源与许可见 [第三方声明](THIRD_PARTY_NOTICES.md)。
+
 ## 让 Antigravity IDE 自动配置
 
 在 Gemini 中发送这句话即可开始。默认仅配置独立的 gempt-test 工作区。
@@ -40,7 +44,7 @@ notepad config.toml
 }
 ```
 
-将 [GEMINI.md](GEMINI.md) 合并到宿主项目指令，保留原有规则。重启后确认能发现 history 和 act。在 Gemini 中试说「请先讨论二次方程求根的数值稳定性，等我确认范围后再写 Python 和测试」。讨论后可回复「只考虑实根，单独处理退化情形」。检查执行报告、工作区 diff 和测试记录。可选运行独立只读面板，随时查看进度。
+将 [GEMINI.md](GEMINI.md) 合并到宿主项目指令，保留原有规则。重启后确认能发现 history、act 和 evidence。在 Gemini 中试说「请先讨论二次方程求根的数值稳定性，等我确认范围后再写 Python 和测试」。讨论后可回复「只考虑实根，单独处理退化情形」。检查执行报告、工作区 diff 和测试记录。可选运行独立只读面板，随时查看进度。
 
 ```powershell
 python panel.py --root D:/work/demo

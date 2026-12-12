@@ -36,9 +36,10 @@ class Test(unittest.TestCase):
         self.assertEqual(self.act("work")["state"],"review")
         self.assertEqual([a[1] for a in self.calls],["reason-a","reason-a","code-b"])
         self.assertIn("parallel means unknown",self.calls[-1][3])
-        self.act("accept","passed 4 cases")
+        with self.assertRaisesRegex(ValueError,"Missing audit"):
+            self.act("accept","passed 4 cases")
         self.act("work",task="other")
-        self.assertIn("passed 4 cases",self.calls[-1][3])
+        self.assertIn("parallel means unknown",self.calls[-1][3])
         self.assertEqual(len(self.p.history()),2)
 
     def test_stale(self):
@@ -67,7 +68,7 @@ class Test(unittest.TestCase):
     def test_cli(self):
         self.p.run=__import__("gempt").execute
         def cli(cmd,**kw):
-            self.assertNotIn("-c",cmd)
+            self.assertIn('approval_policy="never"',cmd)
             self.assertEqual(cmd[cmd.index("-s")+1],"read-only")
             Path(cmd[cmd.index("-o")+1]).write_text("ok")
             return subprocess.CompletedProcess(cmd,0)
@@ -84,7 +85,7 @@ class Test(unittest.TestCase):
             env=dict(os.environ,HOME=str(self.base),USERPROFILE=str(self.base)),
             capture_output=True,text=True,check=True)
         replies=[json.loads(s)["result"] for s in proc.stdout.splitlines()]
-        self.assertEqual(len(replies[1]["tools"]),2)
+        self.assertEqual(len(replies[1]["tools"]),3)
         self.assertFalse(replies[2]["isError"])
 
     def test_lock(self):
@@ -121,7 +122,10 @@ class Test(unittest.TestCase):
         self.cfg.update(tomllib.loads(Path("config.example.toml").read_text()))
         self.p.run = execute
         commands = []
+        run = subprocess.run
         def cli(cmd, **kw):
+            if cmd[0] == "git":
+                return run(cmd, **kw)
             commands.append(cmd)
             Path(cmd[cmd.index("-o")+1]).write_text("ok")
             return subprocess.CompletedProcess(cmd, 0)

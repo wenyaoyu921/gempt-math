@@ -75,7 +75,7 @@ def probe(entry):
     check(proc.returncode == 0, "MCP startup failed. Check Python, TOML and workspace access.")
     replies = {m["id"]:m["result"] for m in map(json.loads,proc.stdout.splitlines())}
     check(replies[1]["serverInfo"]["name"] == "gempt", "Unexpected MCP server")
-    check({"history","act"} <= {t["name"] for t in replies[2]["tools"]}, "Missing tools")
+    check({"history","act","evidence"} <= {t["name"] for t in replies[2]["tools"]}, "Missing tools")
     check(not replies[3].get("isError") and
           isinstance(json.loads(replies[3]["content"][0]["text"]), list), "history failed")
     print("Local MCP OK: initialize, tools/list, history. No model called.")
@@ -120,6 +120,8 @@ def setup(root, app=APP):
     template = (app/"GEMINI.md").read_bytes()
     if prior is None:
         instructions = template
+    elif template.decode().split("<!-- gempt:evidence-v1 -->")[0].strip().splitlines() == prior.decode("utf-8-sig").strip().splitlines():
+        instructions = template
     elif template.decode().splitlines() == prior.decode("utf-8-sig").splitlines():
         instructions = prior
     else:
@@ -127,6 +129,9 @@ def setup(root, app=APP):
         if marker in prior:
             check(b"<!-- gempt:end -->" in prior, "Incomplete GemPT rule block")
             instructions = prior
+            revision = b"<!-- gempt:evidence-v1 -->"
+            if revision not in prior:
+                instructions += b"\n" + template[template.index(revision):]
         else:
             instructions = prior + b"\n\n" + marker + b"\n" + template + b"\n<!-- gempt:end -->\n"
     root.mkdir(parents=True,exist_ok=True)

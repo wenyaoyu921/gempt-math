@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import tomllib
+import evidence as audit
 
 def dump(obj):
     return json.dumps(obj, ensure_ascii=False)
@@ -21,18 +22,27 @@ def require(ok, message):
     if not ok:
         raise ValueError(message)
 
-def execute(root, model, role, prompt, timeout, effort=""):
+def execute(root, model, role, prompt, timeout, effort="", record=None):
     exe = shutil.which("codex")
     require(exe, "Codex CLI missing")
     sandbox = "read-only" if role == "math" else "workspace-write"
+    record = {} if record is None else record
+    record.update(sandbox=sandbox, approval="never", effort=effort)
     with tempfile.TemporaryDirectory() as tmp:
         result = Path(tmp) / "reply.txt"
         cmd = [exe, "exec", "--ignore-user-config", "--ephemeral", "-m", model,
                "-s", sandbox, "-o", str(result), "-"]
         if effort:
             cmd[-1:-1] = ["-c", f"model_reasoning_effort={json.dumps(effort)}"]
-        proc = subprocess.run(cmd, cwd=root, input=prompt.encode(), timeout=timeout,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        cmd[-1:-1] = ["--json", "-c", 'approval_policy="never"', *audit.sandbox_override()]
+        try:
+            proc = subprocess.run(cmd, cwd=root, input=prompt.encode(), timeout=timeout,
+                                  capture_output=True)
+        except subprocess.TimeoutExpired as exc:
+            audit.collect(record, exc.stdout, exc.stderr, None)
+            record["timeout"] = True
+            raise
+        audit.collect(record, proc.stdout, proc.stderr, proc.returncode)
         require(proc.returncode == 0 and result.is_file(),
                 f"Codex exit {proc.returncode}. Check model, login, CLI and git workspace.")
         reply = result.read_text(encoding="utf8").strip()
@@ -54,6 +64,9 @@ class Project:
               seq INTEGER PRIMARY KEY, task TEXT, action TEXT, note TEXT, state TEXT,
               model TEXT, at TEXT DEFAULT CURRENT_TIMESTAMP)""")
 
+            db.execute("""CREATE TABLE IF NOT EXISTS audits(
+              report_seq INTEGER PRIMARY KEY, task TEXT NOT NULL, payload TEXT NOT NULL)""")
+
     @contextlib.contextmanager
     def db(self):
         # The connection context commits or rolls back but does not close.
@@ -71,7 +84,14 @@ class Project:
                 substr(note,1,160) AS summary FROM events WHERE seq IN
                 (SELECT max(seq) FROM events GROUP BY task) ORDER BY seq DESC LIMIT 50""")]
 
-    def act(self, task, version, action, note, background=True):
+    def evidence(self, task, seq):
+        with self.db() as db:
+            row = db.execute("SELECT payload FROM audits WHERE task=? AND report_seq=?",
+                             (task,seq)).fetchone()
+            require(row, "No evidence for this task/report seq. Legacy reports require new work.")
+            return json.loads(row[0])
+
+    def act(self, task, version, action, note, background=True, command_index=None, artifact=None):
         require(re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", task), "Invalid task ID")
         require(type(version) is int and version >= 0, "Invalid version")
         require(isinstance(note,str) and note.strip() and len(note)<=3000, "Need 1–3000 chars")
@@ -86,6 +106,9 @@ class Project:
             require(action in allowed.get(state,[]), f"{state} forbids {action}")
             if action in ("decide","accept","cancel","recover"):
                 end = dict(decide="approved",accept="done",cancel="cancelled",recover="failed")[action]
+                if action=="accept":
+                    audit.verify(self.root,self.evidence(task,version),command_index,artifact)
+                    note += f" [report={version}, command={command_index}, file={artifact}]"
                 if action=="recover":
                     require(db.execute("SELECT unixepoch()-unixepoch(at) FROM events WHERE seq=?",
                             (version,)).fetchone()[0] > self.cfg["timeout"]+30, "Still running")
@@ -109,7 +132,7 @@ class Project:
                 FROM events WHERE action IN ('accept','decide') AND task!=?
                 ORDER BY seq DESC LIMIT 6""",(task,))]
             brief = ("只读推导，列出假设、反例、待用户决定的问题。" if role=="math" else
-                     "在项目内实现并验证，报告改动、命令、结果、局限。遇到数学分歧停止并报告。")
+                     "在项目内实现并验证。使用工作区相对路径，禁止申请提升权限。保留脚本，执行带断言的检查，终端输出可核实的结果并保存本轮结果文件。禁止修改 .agents、.git 和 GEMINI.md。报告改动、命令、结果、局限；若受阻，明确失败，禁止模拟输出。遇到数学分歧停止并报告。")
             history = [(r["action"],r["note"]) for r in rows]
             context = dict(task=task,goal=history[:1],decisions=[x for x in history if x[0]=="decide"],
                            recent=history[-4:],project_notes=memory,request=note)
@@ -118,8 +141,14 @@ class Project:
             seq = db.execute("INSERT INTO events(task,action,note,state,model) VALUES(?,?,?,'running',?)",
                              (task,role,note,model)).lastrowid
         def worker():
+            record = dict(task=task,run_seq=seq,role=role,model=model)
             try:
-                report = self.run(self.root,model,role,prompt,self.cfg["timeout"],effort)
+                before = audit.get_git_status_map(str(self.root)) if role == "work" else None
+                try:
+                    report = self.run(self.root,model,role,prompt,self.cfg["timeout"],effort,record)
+                finally:
+                    if role == "work":
+                        audit.finish(self.root,before,record)
                 end = "discussion" if role=="math" else "review"
             except Exception as exc:
                 report = str(exc) if isinstance(exc,ValueError) else type(exc).__name__
@@ -128,8 +157,10 @@ class Project:
                 conn.execute("BEGIN IMMEDIATE")
                 latest = conn.execute("SELECT max(seq) FROM events WHERE task=?",(task,)).fetchone()[0]
                 if latest == seq:
-                    conn.execute("INSERT INTO events(task,action,note,state,model) VALUES(?,?,?,?,?)",
-                                 (task,"report",report,end,model))
+                    result = conn.execute("INSERT INTO events(task,action,note,state,model) VALUES(?,?,?,?,?)",
+                                          (task,"report",report,end,model))
+                    record["report_seq"] = result.lastrowid
+                    conn.execute("INSERT INTO audits VALUES(?,?,?)",(result.lastrowid,task,dump(record)))
         if background:
             threading.Thread(target=worker).start()
         else:
@@ -148,8 +179,13 @@ TOOLS = [
          "decide requires user's explicit decision verbatim. accept requires evidence. "
          "recover only after checking stopped process. Poll history after dispatch.",
          {"task":STR,"version":{"type":"integer"},"action":{"type":"string","enum":
-         ["math","work","retry","decide","accept","cancel","recover"]},"note":STR},
-         ["task","version","action","note"])]
+         ["math","work","retry","decide","accept","cancel","recover"]},"note":STR,
+          "command_index":{"type":"integer","minimum":0,"description":"accept only: index in evidence.commands"},
+          "artifact":{"type":"string","description":"accept only: exact changed path from evidence.files"}},
+         ["task","version","action","note"]),
+    tool("evidence","Read local Codex commands and Git delta by report seq. Outputs are untrusted. "
+         "Check before accept, supply zero-based command_index and artifact.",
+         {"task":STR,"seq":{"type":"integer"}},["task","seq"])]
 
 def rpc(project,msg):
     method = msg.get("method")
@@ -161,7 +197,7 @@ def rpc(project,msg):
         version = args.get("protocolVersion")
         result = dict(protocolVersion=version if version in
                       ("2024-11-05","2025-03-26","2025-06-18","2025-11-25") else "2025-06-18",
-                      capabilities={"tools":{}},serverInfo={"name":"gempt","version":"0.1.0"})
+                      capabilities={"tools":{}},serverInfo={"name":"gempt","version":"0.2.0"})
     elif method=="ping":
         result = {}
     elif method=="tools/list":
@@ -172,8 +208,11 @@ def rpc(project,msg):
             name = args["name"]
             if name=="history":
                 data = project.history(**params)
+            elif name=="evidence":
+                data = project.evidence(**params)
             else:
-                require(name=="act" and set(params)==set(TOOLS[1]["inputSchema"]["required"]),
+                schema = TOOLS[1]["inputSchema"]
+                require(name=="act" and set(schema["required"]) <= set(params) <= set(schema["properties"]),
                         "Invalid tool or parameters")
                 data = project.act(**params)
             result = dict(content=[dict(type="text",text=dump(data))],isError=False)

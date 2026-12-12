@@ -33,7 +33,7 @@ codex login status
 codex exec --help
 ```
 
-确认 Python ≥ 3.11、Codex 已登录、支持 --ignore-user-config、--ephemeral、-m、-c、-s 和 -o。若 Python 有多个版本，后续统一使用同一个可用解释器。不要读取 auth.json。确认 gempt-test 为新目录、空目录或此前创建的专用测试仓库，若包含无关项目则停止。核对 setup_antigravity.py 的写入范围。
+确认 Python ≥ 3.11、Codex 已登录、支持 --ignore-user-config、--ephemeral、--json、-m、-c、-s 和 -o。若 Python 有多个版本，后续统一使用同一个可用解释器。不要读取 auth.json。确认 gempt-test 为新目录、空目录或此前创建的专用测试仓库，若包含无关项目则停止。核对 setup_antigravity.py 的写入范围。
 
 ## 2　执行自动配置
 
@@ -56,7 +56,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Setup failed' }
 
 > 请阅读当前目录 GEMINI.md，仅调用 gempt 的 history，不派发任务。报告工具是否成功以及任务数量，不输出历史正文。
 
-从 IDE 的 MCP Servers 管理页刷新服务或重新加载工作区，确认可发现 history 和 act，且 gempt 服务指向本测试目录。若有同名全局服务或定位不明，停止并报告。通过 IDE 实际调用一次 history，空数组也是成功。工具暂不可见时报告“本机自检通过，IDE 待连接”，不要用终端模拟成功。检查是否打开了正确的根目录、IDE 是否支持工作区配置、工作区信任提示和重启后的 PATH。
+从 IDE 的 MCP Servers 管理页刷新服务或重新加载工作区，确认可发现 history、act 和 evidence，且 gempt 服务指向本测试目录。若有同名全局服务或定位不明，停止并报告。通过 IDE 实际调用一次 history，空数组也是成功。工具暂不可见时报告“本机自检通过，IDE 待连接”，不要用终端模拟成功。检查是否打开了正确的根目录、IDE 是否支持工作区配置、工作区信任提示和重启后的 PATH。
 
 ## 4　汇报与后续验收
 

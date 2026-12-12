@@ -15,7 +15,7 @@ class Install(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.app = Path(tmp.name)/"bridge"
         self.app.mkdir()
-        for file in ("gempt.py", "config.example.toml", "GEMINI.md"):
+        for file in ("gempt.py", "evidence.py", "git_audit.py", "config.example.toml", "GEMINI.md"):
             shutil.copy(s.APP/file, self.app)
         self.root = self.app.parent/"中文 空格"/"gempt-test"
         self.path = self.root/".agents"/"mcp_config.json"
@@ -63,3 +63,12 @@ class Install(unittest.TestCase):
         self.install()
         self.assertIn(b'math_effort = "high"',cfg.read_bytes())
         self.assertEqual(len(list(self.app.glob("*.bak"))),1)
+
+    def test_upgrade_rules(self):
+        self.install()
+        rules = self.root/"GEMINI.md"
+        original=rules.read_bytes().split(b"<!-- gempt:evidence-v1 -->")[0].rstrip()
+        rules.write_bytes(original)
+        self.install()
+        self.assertEqual(rules.read_bytes().count(b"<!-- gempt:evidence-v1 -->"),1)
+        self.assertNotIn("Updated:",self.install())
