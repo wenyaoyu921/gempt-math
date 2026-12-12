@@ -1,0 +1,76 @@
+"""Install or remove only the gempt_hub global MCP entry and its scoped rule."""
+import argparse
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+from setup_antigravity import APP, check, read, unique, write
+
+SERVICE="gempt_hub"
+
+
+def probe(entry):
+    requests=[
+        dict(id=1,method="initialize",params=dict(protocolVersion="2025-06-18",
+             capabilities={},clientInfo=dict(name="hub-probe",version="1"))),
+        dict(method="notifications/initialized"),
+        dict(id=2,method="tools/list"),
+        dict(id=3,method="tools/call",params=dict(name="list_projects",arguments={}))]
+    wire="".join(json.dumps(dict(msg,jsonrpc="2.0"))+"\n" for msg in requests)
+    proc=subprocess.run([entry["command"],*entry["args"]],input=wire.encode(),
+                        capture_output=True,timeout=25)
+    check(proc.returncode==0,"Hub startup failed. Check config.toml and Python.")
+    replies={r["id"]:r["result"] for r in map(json.loads,proc.stdout.splitlines())}
+    check(replies[1]["serverInfo"]["name"]==SERVICE,"Wrong MCP server")
+    check({"list_projects","register_project","select_project","project_status","history","act","evidence"}
+          <= {t["name"] for t in replies[2]["tools"]},"Missing hub tools")
+    check(not replies[3].get("isError") and isinstance(json.loads(replies[3]["content"][0]["text"]),list),
+          "Registry unavailable")
+    print("Hub stdio OK: 7 tools, list_projects. No model called.")
+
+
+def install(base, remove=False, app=APP):
+    config=base/"mcp_config.json"
+    rule=base/"rules"/"gempt-hub.md"
+    local=app/"config.toml"
+    entry={"command":sys.executable,"args":[str(app/"hub.py"),"--config",str(local)]}
+    old=read(config)
+    raw=(old or b"").decode("utf-8-sig")
+    obj=json.loads(raw,object_pairs_hook=unique) if raw.strip() else {}
+    check(isinstance(obj,dict),"Expected JSON object")
+    servers=obj.setdefault("mcpServers",{})
+    check(isinstance(servers,dict),"Invalid mcpServers")
+    prior=read(rule)
+    template=(app/"HUB_RULES.md").read_bytes()
+    check(prior is None or prior.decode("utf-8-sig").splitlines()==template.decode().splitlines(),
+          "Different gempt-hub.md found. No changes.")
+    present=SERVICE in servers
+    check(not present or servers[SERVICE]==entry,"Conflicting gempt_hub. No changes.")
+    if remove:
+        servers.pop(SERVICE,None)
+    else:
+        check(shutil.which("git") and shutil.which("codex"),"Git or Codex missing")
+        check(local.is_file(),"Run the single-project setup or prepare config.toml first")
+        probe(entry)
+        servers[SERVICE]=entry
+    if (remove and present) or (not remove and not present):
+        data=(json.dumps(obj,ensure_ascii=False,allow_nan=False,indent=2)+"\n").encode()
+        write(config,old,data)
+    if remove and prior is not None:
+        check(read(rule)==prior,"Rule changed; remove manually")
+        rule.unlink()
+    elif not remove and prior is None:
+        write(rule,None,template)
+    print("Removed gempt_hub" if remove else "Installed gempt_hub. Reload IDE and verify.")
+
+
+if __name__=="__main__":
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--remove",action="store_true")
+    opts=parser.parse_args()
+    try:
+        install(Path.home()/".gemini"/"config",opts.remove)
+    except (ValueError, OSError, subprocess.SubprocessError, KeyError, TypeError) as exc:
+        sys.exit(f"Hub setup stopped: {exc}")

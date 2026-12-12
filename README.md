@@ -3,11 +3,17 @@ ywy's  AI-based project
 
 GemPT 是一个本地 MCP 服务。Gemini 负责对话和验收，Codex CLI 按角色运行只读数学讨论或可写工程任务。用 SQLite 保存跨会话的任务和决策。此版本是离线测试过的原型，真实宿主和模型需自行联调。
 
+## 0.3 多项目模式
+
+已有单项目安装可直接按 [P1 全局部署与验收](P1.md) 添加 gempt_hub。让 Gemini 通过项目名找到已登记的 Git 仓库，按目录恢复任务历史。每次调用显式绑定目标项目，默认关闭 work。安装器不会批量接入其他项目，也不会导入 Codex 原生聊天。
+
+> 请阅读 [P1.md](https://github.com/wenyaoyu921/gempt-math/blob/main/P1.md)，安装全局 gempt_hub，只登记我的既有测试项目，验证可从其他工作区读取已完成任务。不要调用真实模型。
+
 ## 0.2 版本升级
 
 已部署的项目请让 Gemini 按 [P0 升级与验收](P0.md) 操作。新版的 work 报告需要命令与文件证据才能 accept。旧历史和决定仍可读取，旧实验需要重新补证。Git 审计来源与许可见 [第三方声明](THIRD_PARTY_NOTICES.md)。
 
-## 让 Antigravity IDE 自动配置
+## 让 Antigravity IDE 自动配置单项目模式
 
 在 Gemini 中发送这句话即可开始。默认仅配置独立的 gempt-test 工作区。
 

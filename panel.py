@@ -6,8 +6,15 @@ from gempt import Project
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--root", required=True)
-    p = Project(parser.parse_args().root, {})
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--root")
+    target.add_argument("--project")
+    args = parser.parse_args()
+    root = args.root
+    if args.project:
+        from projects import Registry
+        root = Registry().resolve(args.project)["root"]
+    p = Project(root, {})
     win = tk.Tk()
     win.title("GemPT   /   " + p.root.name)
     win.geometry("920x600")

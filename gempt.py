@@ -117,6 +117,8 @@ class Project:
                 return {"task":task,"state":end}
             role = ([r["action"] for r in rows if r["state"]=="running"][-1]
                     if action=="retry" else action)
+            require(role != "work" or self.cfg.get("allow_work",True),
+                    "This registration is read-only. Cannot run work.")
             model = self.cfg[role]
             effort = self.cfg.get(role + "_effort", "")
             require(isinstance(effort, str) and re.fullmatch(r"[a-z0-9_-]{0,32}", effort),
@@ -187,7 +189,16 @@ TOOLS = [
          "Check before accept, supply zero-based command_index and artifact.",
          {"task":STR,"seq":{"type":"integer"}},["task","seq"])]
 
+def call_local(project,name,params):
+    schema = next((t["inputSchema"] for t in TOOLS if t["name"]==name), None)
+    require(schema and isinstance(params,dict) and
+            set(schema["required"]) <= set(params) <= set(schema["properties"]),
+            "Invalid tool or parameters")
+    return getattr(project,name)(**params)
+
+
 def rpc(project,msg):
+    tools = getattr(project,"tools",TOOLS)
     method = msg.get("method")
     args = msg.get("params",{})
     if "id" not in msg:
@@ -197,24 +208,19 @@ def rpc(project,msg):
         version = args.get("protocolVersion")
         result = dict(protocolVersion=version if version in
                       ("2024-11-05","2025-03-26","2025-06-18","2025-11-25") else "2025-06-18",
-                      capabilities={"tools":{}},serverInfo={"name":"gempt","version":"0.2.0"})
+                      capabilities={"tools":{}},serverInfo={"name":getattr(project,"server_name","gempt"),"version":"0.3.0"})
     elif method=="ping":
         result = {}
     elif method=="tools/list":
-        result = {"tools":TOOLS}
+        result = {"tools":tools}
     elif method=="tools/call":
         try:
             params = args.get("arguments",{})
             name = args["name"]
-            if name=="history":
-                data = project.history(**params)
-            elif name=="evidence":
-                data = project.evidence(**params)
+            if hasattr(project,"dispatch"):
+                data = project.dispatch(name,params)
             else:
-                schema = TOOLS[1]["inputSchema"]
-                require(name=="act" and set(schema["required"]) <= set(params) <= set(schema["properties"]),
-                        "Invalid tool or parameters")
-                data = project.act(**params)
+                data = call_local(project,name,params)
             result = dict(content=[dict(type="text",text=dump(data))],isError=False)
         except Exception as exc:
             result = dict(content=[dict(type="text",text=str(exc))],isError=True)
@@ -222,15 +228,7 @@ def rpc(project,msg):
         return dict(reply,error={"code":-32601,"message":"Unknown method"})
     return dict(reply,result=result)
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--root",required=True)
-    parser.add_argument("--config",required=True)
-    opts = parser.parse_args()
-    cfg = tomllib.loads(Path(opts.config).read_text(encoding="utf8"))
-    for k in ("daily","rounds","timeout","chars"):
-        require(type(cfg[k]) is int and cfg[k]>0,k)
-    project = Project(opts.root,cfg)
+def serve(project):
     for line in sys.stdin.buffer:
         try:
             response = rpc(project,json.loads(line))
@@ -238,3 +236,18 @@ if __name__ == "__main__":
             response = dict(jsonrpc="2.0",id=None,error={"code":-32600,"message":"Invalid request"})
         if response:
             print(json.dumps(response),flush=True)
+
+
+def load_config(path):
+    cfg = tomllib.loads(Path(path).read_text(encoding="utf-8-sig"))
+    for k in ("daily","rounds","timeout","chars"):
+        require(type(cfg[k]) is int and cfg[k]>0,k)
+    return cfg
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--root",required=True)
+    parser.add_argument("--config",required=True)
+    opts = parser.parse_args()
+    serve(Project(opts.root,load_config(opts.config)))
