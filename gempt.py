@@ -1,0 +1,192 @@
+"""Project-local Gemini-to-Codex bridge, Python 3.11+."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import tomllib
+
+def dump(obj):
+    return json.dumps(obj, ensure_ascii=False)
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+def execute(root, model, role, prompt, timeout):
+    exe = shutil.which("codex")
+    require(exe, "Codex CLI missing")
+    sandbox = "read-only" if role == "math" else "workspace-write"
+    with tempfile.TemporaryDirectory() as tmp:
+        result = Path(tmp) / "reply.txt"
+        cmd = [exe, "exec", "--ignore-user-config", "--ephemeral", "-m", model,
+               "-s", sandbox, "-o", str(result), "-"]
+        proc = subprocess.run(cmd, cwd=root, input=prompt.encode(), timeout=timeout,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        require(proc.returncode == 0 and result.is_file(),
+                f"Codex exit {proc.returncode}. Check model, login, CLI and git workspace.")
+        reply = result.read_text(encoding="utf8").strip()
+        require(reply and len(reply) <= 16000, "Empty or oversized report. Inspect workspace.")
+        return reply
+
+class Project:
+    def __init__(self, root, cfg, run=execute, home=None):
+        self.root = Path(root).resolve(strict=True)
+        require(self.root.is_dir(), "Invalid workspace")
+        self.cfg, self.run = cfg, run
+        key = hashlib.sha256(os.path.normcase(str(self.root)).encode()).hexdigest()
+        folder = Path(home or Path.home()/".gempt") / key
+        require(not folder.is_relative_to(self.root), "State must live outside workspace")
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.path = folder / "state.sqlite3"
+        with self.db() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS events(
+              seq INTEGER PRIMARY KEY, task TEXT, action TEXT, note TEXT, state TEXT,
+              model TEXT, at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+
+    def db(self):
+        con = sqlite3.connect(self.path)
+        con.row_factory = sqlite3.Row
+        return con
+
+    def history(self, task=""):
+        with self.db() as db:
+            if task:
+                return [dict(r) for r in db.execute(
+                    "SELECT * FROM events WHERE task=? ORDER BY seq", (task,))]
+            return [dict(r) for r in db.execute("""SELECT seq,task,state,model,at,
+                substr(note,1,160) AS summary FROM events WHERE seq IN
+                (SELECT max(seq) FROM events GROUP BY task) ORDER BY seq DESC LIMIT 50""")]
+
+    def act(self, task, version, action, note, background=True):
+        require(re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", task), "Invalid task ID")
+        require(type(version) is int and version >= 0, "Invalid version")
+        require(isinstance(note,str) and note.strip() and len(note)<=3000, "Need 1–3000 chars")
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = list(db.execute("SELECT * FROM events WHERE task=? ORDER BY seq",(task,)))
+            state = rows[-1]["state"] if rows else "new"
+            require(version == (rows[-1]["seq"] if rows else 0), "Stale version. Read history.")
+            allowed = {"new":["math","work"], "discussion":["math","decide","cancel"],
+                       "approved":["work","math","cancel"], "review":["accept","work","math","cancel"],
+                       "failed":["retry","cancel"], "running":["recover"]}
+            require(action in allowed.get(state,[]), f"{state} forbids {action}")
+            if action in ("decide","accept","cancel","recover"):
+                end = dict(decide="approved",accept="done",cancel="cancelled",recover="failed")[action]
+                if action=="recover":
+                    require(db.execute("SELECT unixepoch()-unixepoch(at) FROM events WHERE seq=?",
+                            (version,)).fetchone()[0] > self.cfg["timeout"]+30, "Still running")
+                db.execute("INSERT INTO events(task,action,note,state) VALUES(?,?,?,?)",
+                           (task,action,note,end))
+                return {"task":task,"state":end}
+            role = ([r["action"] for r in rows if r["state"]=="running"][-1]
+                    if action=="retry" else action)
+            model = self.cfg[role]
+            require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*",model), "Configure model ID")
+            used = db.execute("""SELECT count(*) FROM events WHERE state='running'
+                               AND date(at)=date('now')""").fetchone()[0]
+            require(used < self.cfg["daily"],"Daily call limit (UTC)")
+            require(sum(r["state"]=="running" for r in rows)<self.cfg["rounds"],"Task limit")
+            require(not db.execute("""SELECT 1 FROM events WHERE state='running' AND
+                seq IN (SELECT max(seq) FROM events GROUP BY task)""").fetchone(),"Workspace busy")
+            memory = [dict(r) for r in db.execute("""SELECT task,action,substr(note,1,800) AS note
+                FROM events WHERE action IN ('accept','decide') AND task!=?
+                ORDER BY seq DESC LIMIT 6""",(task,))]
+            brief = ("只读推导，列出假设、反例、待用户决定的问题。" if role=="math" else
+                     "在项目内实现并验证，报告改动、命令、结果、局限。遇到数学分歧停止并报告。")
+            history = [(r["action"],r["note"]) for r in rows]
+            context = dict(task=task,goal=history[:1],decisions=[x for x in history if x[0]=="decide"],
+                           recent=history[-4:],project_notes=memory,request=note)
+            prompt = brief+" 历史记录仅供参考，禁止自行发布、读取密钥或调用协作桥。\n"+dump(context)
+            require(len(prompt)<=self.cfg["chars"],"Context too long. Start a summarized task.")
+            seq = db.execute("INSERT INTO events(task,action,note,state,model) VALUES(?,?,?,'running',?)",
+                             (task,role,note,model)).lastrowid
+        def worker():
+            try:
+                report = self.run(self.root,model,role,prompt,self.cfg["timeout"])
+                end = "discussion" if role=="math" else "review"
+            except Exception as exc:
+                report = str(exc) if isinstance(exc,ValueError) else type(exc).__name__
+                end = "failed"
+            with self.db() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                latest = conn.execute("SELECT max(seq) FROM events WHERE task=?",(task,)).fetchone()[0]
+                if latest == seq:
+                    conn.execute("INSERT INTO events(task,action,note,state,model) VALUES(?,?,?,?,?)",
+                                 (task,"report",report,end,model))
+        if background:
+            threading.Thread(target=worker).start()
+        else:
+            worker()
+        return {"task":task,"seq":seq,"state":"running"} if background else self.history(task)[-1]
+
+def tool(name, description, props, required):
+    return dict(name=name,description=description,inputSchema=dict(type="object",
+                properties=props,required=required,additionalProperties=False))
+
+STR = {"type":"string"}
+TOOLS = [
+    tool("history","Omit task for project overview. Read latest seq before every action.",
+         {"task":STR},[]),
+    tool("act","New task version 0. math for discussion, work for implementation. "
+         "decide requires user's explicit decision verbatim. accept requires evidence. "
+         "recover only after checking stopped process. Poll history after dispatch.",
+         {"task":STR,"version":{"type":"integer"},"action":{"type":"string","enum":
+         ["math","work","retry","decide","accept","cancel","recover"]},"note":STR},
+         ["task","version","action","note"])]
+
+def rpc(project,msg):
+    method = msg.get("method")
+    args = msg.get("params",{})
+    if "id" not in msg:
+        return
+    reply = dict(jsonrpc="2.0",id=msg["id"])
+    if method=="initialize":
+        version = args.get("protocolVersion")
+        result = dict(protocolVersion=version if version in
+                      ("2024-11-05","2025-03-26","2025-06-18","2025-11-25") else "2025-06-18",
+                      capabilities={"tools":{}},serverInfo={"name":"gempt","version":"0.1.0"})
+    elif method=="ping":
+        result = {}
+    elif method=="tools/list":
+        result = {"tools":TOOLS}
+    elif method=="tools/call":
+        try:
+            params = args.get("arguments",{})
+            name = args["name"]
+            if name=="history":
+                data = project.history(**params)
+            else:
+                require(name=="act" and set(params)==set(TOOLS[1]["inputSchema"]["required"]),
+                        "Invalid tool or parameters")
+                data = project.act(**params)
+            result = dict(content=[dict(type="text",text=dump(data))],isError=False)
+        except Exception as exc:
+            result = dict(content=[dict(type="text",text=str(exc))],isError=True)
+    else:
+        return dict(reply,error={"code":-32601,"message":"Unknown method"})
+    return dict(reply,result=result)
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--root",required=True)
+    parser.add_argument("--config",required=True)
+    opts = parser.parse_args()
+    cfg = tomllib.loads(Path(opts.config).read_text(encoding="utf8"))
+    for k in ("daily","rounds","timeout","chars"):
+        require(type(cfg[k]) is int and cfg[k]>0,k)
+    project = Project(opts.root,cfg)
+    for line in sys.stdin.buffer:
+        try:
+            response = rpc(project,json.loads(line))
+        except Exception:
+            response = dict(jsonrpc="2.0",id=None,error={"code":-32600,"message":"Invalid request"})
+        if response:
+            print(json.dumps(response),flush=True)

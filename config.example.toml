@@ -1,0 +1,7 @@
+# Fill exact model IDs supported by your Codex CLI. No fallback.
+math = ""
+work = ""
+daily = 20
+rounds = 6
+timeout = 600
+chars = 48000

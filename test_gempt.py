@@ -1,0 +1,114 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from gempt import Project, rpc
+
+class Test(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.root = self.base/"project"
+        self.root.mkdir()
+        self.cfg = dict(math="reason-a",work="code-b",daily=8,rounds=6,timeout=60,chars=48000)
+        self.calls = []
+        def fake(*args):
+            self.calls.append(args)
+            return "test report"
+        self.p = Project(self.root,self.cfg,fake,self.base/"store")
+
+    def act(self,action,note="note",task="ray"):
+        events = self.p.history(task)
+        return self.p.act(task,events[-1]["seq"] if events else 0,action,note,False)
+
+    def test_flow(self):
+        self.assertEqual(self.act("math")["state"],"discussion")
+        with self.assertRaises(ValueError):
+            self.act("work")
+        self.act("math","check parallel case")
+        self.act("decide","parallel means unknown")
+        self.p = Project(self.root,self.cfg,self.p.run,self.base/"store")
+        self.assertEqual(self.act("work")["state"],"review")
+        self.assertEqual([a[1] for a in self.calls],["reason-a","reason-a","code-b"])
+        self.assertIn("parallel means unknown",self.calls[-1][3])
+        self.act("accept","passed 4 cases")
+        self.act("work",task="other")
+        self.assertIn("passed 4 cases",self.calls[-1][3])
+        self.assertEqual(len(self.p.history()),2)
+
+    def test_stale(self):
+        self.act("work")
+        with self.assertRaises(ValueError):
+            self.p.act("ray",0,"work","duplicate")
+        self.assertEqual(len(self.calls),1)
+
+    def test_limits(self):
+        self.cfg["daily"]=1
+        self.act("math")
+        with self.assertRaisesRegex(ValueError,"Daily"):
+            self.act("math")
+
+    def test_isolation(self):
+        self.act("math")
+        other=self.base/"second"
+        other.mkdir()
+        self.assertEqual(Project(other,self.cfg,self.p.run,self.base/"store").history(),[])
+
+    def test_failure(self):
+        with patch.object(self.p,"run",side_effect=TimeoutError()):
+            self.assertEqual(self.act("math")["state"],"failed")
+        self.assertEqual(self.act("retry")["state"],"discussion")
+
+    def test_cli(self):
+        self.p.run=__import__("gempt").execute
+        def cli(cmd,**kw):
+            self.assertEqual(cmd[cmd.index("-s")+1],"read-only")
+            Path(cmd[cmd.index("-o")+1]).write_text("ok")
+            return subprocess.CompletedProcess(cmd,0)
+        with patch("gempt.shutil.which",return_value="codex"),patch("gempt.subprocess.run",side_effect=cli):
+            self.assertEqual(self.act("math")["note"],"ok")
+
+    def test_stdio(self):
+        msgs = [{"id":i,"jsonrpc":"2.0","method":m} for i,m in enumerate(
+            ["initialize","tools/list","tools/call"])]
+        msgs[2]["params"]={"name":"history"}
+        import os
+        proc=subprocess.run([sys.executable,"gempt.py","--config","config.example.toml",
+            "--root",str(self.root)],input="".join(json.dumps(m)+"\n" for m in msgs),
+            env=dict(os.environ,HOME=str(self.base),USERPROFILE=str(self.base)),
+            capture_output=True,text=True,check=True)
+        replies=[json.loads(s)["result"] for s in proc.stdout.splitlines()]
+        self.assertEqual(len(replies[1]["tools"]),2)
+        self.assertFalse(replies[2]["isError"])
+
+    def test_lock(self):
+        import threading
+        gate=threading.Event()
+        def wait(*args):
+            gate.wait(3)
+            return "ok"
+        self.p.run=wait
+        self.p.act("one",0,"work","run")
+        try:
+            with self.assertRaisesRegex(ValueError,"busy"):
+                self.p.act("two",0,"work","run")
+            with self.assertRaisesRegex(ValueError,"Still running"):
+                self.act("recover",task="one")
+        finally:
+            gate.set()
+            import time
+            for _ in range(50):
+                if self.p.history("one")[-1]["state"]=="review":
+                    break
+                time.sleep(.01)
+            self.assertEqual(self.p.history("one")[-1]["state"],"review")
+
+    def test_missing_model(self):
+        self.cfg["math"]=""
+        with self.assertRaisesRegex(ValueError,"model"):
+            self.act("math")
+        self.assertEqual(self.p.history(),[])
