@@ -20,7 +20,7 @@ FAKE = r'''
 import json,sys,pathlib,uuid,os,time
 db=pathlib.Path(sys.argv[1])
 def send(**msg):
-    print(json.dumps(msg),flush=True)
+    print(json.dumps(msg,ensure_ascii=False),flush=True)
 for line in sys.stdin:
     req=json.loads(line)
     method=req.get("method")
@@ -32,6 +32,8 @@ for line in sys.stdin:
     threads=json.loads(db.read_text()) if db.exists() else {}
     if method=="initialize":
         out={"userAgent":"fake"}
+    elif method=="test/echo":
+        out=dict(text=a["text"],cwd=str(pathlib.Path.cwd()),utf8=sys.flags.utf8_mode)
     elif method=="config/read":
         out={"config":{}}
     elif method=="thread/list":
@@ -106,7 +108,8 @@ class NativeTest(unittest.TestCase):
         real=subprocess.Popen
         def spawn(cmd,*args,**kw):
             if len(cmd)>1 and cmd[1]=="app-server":
-                return real([sys.executable,"-I","-u","-c",FAKE,str(self.store)],*args,**kw)
+                # Isolated Python ignores PYTHONUTF8. Match the UTF-8 JSONL wire on Windows.
+                return real([sys.executable,"-I","-X","utf8","-u","-c",FAKE,str(self.store)],*args,**kw)
             return real(cmd,*args,**kw)
         mock=patch("native.subprocess.Popen",side_effect=spawn)
         mock.start()
@@ -137,6 +140,14 @@ class NativeTest(unittest.TestCase):
         row=self.act(action,task,**kw)
         self.assertEqual(row["note"],"answer")
         return self.p.evidence(task,row["seq"])
+
+    def test_utf8_mock_round_trip(self):
+        prompt="核查矩阵的谱半径 ρ，保留符号 🧮"
+        with native.isolated(self.root,10) as client:
+            reply=client.request("test/echo",dict(text=prompt))
+        self.assertTrue(Path(reply["cwd"]).samefile(self.root))
+        self.assertEqual(reply["text"],prompt)
+        self.assertEqual(reply["utf8"],1,"Mock must use UTF-8 even on non-UTF-8 hosts")
 
     def test_restart_and_roles(self):
         one=self.report("math",session="native")

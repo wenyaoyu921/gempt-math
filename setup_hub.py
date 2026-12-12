@@ -23,12 +23,16 @@ def probe(entry):
                         capture_output=True,timeout=25)
     check(proc.returncode==0,"Hub startup failed. Check config.toml and Python.")
     replies={r["id"]:r["result"] for r in map(json.loads,proc.stdout.splitlines())}
-    check(replies[1]["serverInfo"]["name"]==SERVICE,"Wrong MCP server")
+    info=replies[1]["serverInfo"]
+    check(info["name"]==SERVICE,"Wrong MCP server")
+    tools={t["name"]:t for t in replies[2]["tools"]}
     check({"list_sessions","list_projects","register_project","select_project","project_status","history","act","evidence"}
-          <= {t["name"] for t in replies[2]["tools"]},"Missing hub tools")
+          <= tools.keys(),"Missing hub tools")
+    check("native" in tools["act"]["inputSchema"]["properties"].get("session",{}).get("enum",[]),
+          "Missing native session option")
     check(not replies[3].get("isError") and isinstance(json.loads(replies[3]["content"][0]["text"]),list),
           "Registry unavailable")
-    print("Hub stdio OK: 8 tools, list_projects. No model called.")
+    print(f"Hub stdio OK: {info['version']}, {len(tools)} tools, act.session, list_projects. No model called.")
 
 
 def install(base, remove=False, app=APP):
@@ -45,9 +49,12 @@ def install(base, remove=False, app=APP):
     prior=read(rule)
     template=(app/"HUB_RULES.md").read_bytes()
     prev_text=prior.decode("utf-8-sig").splitlines() if prior is not None else None
-    current=template.decode().splitlines()
-    legacy=template.decode().split("<!-- gempt-hub-native-v1 -->")[0].rstrip().splitlines()
-    check(prev_text is None or prev_text in (current,legacy),
+    text=template.decode()
+    current=text.splitlines()
+    # Recognize complete, unmodified rules from 0.3 and the first 0.4 preview.
+    legacy=text.split("<!-- gempt-hub-native-v1 -->",1)[0].rstrip().splitlines()
+    preview=text.split("<!-- gempt-hub-coordinator-v1 -->",1)[0].rstrip().splitlines()
+    check(prev_text is None or prev_text in (current,legacy,preview),
           "Different gempt-hub.md found. No changes.")
     present=SERVICE in servers
     check(not present or servers[SERVICE]==entry,"Conflicting gempt_hub. No changes.")

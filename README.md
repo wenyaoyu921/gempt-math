@@ -1,7 +1,9 @@
 # gempt-math
 ywy's  AI-based project
 
-GemPT 是一个本地 MCP 服务。Gemini 负责对话和验收，Codex CLI 按角色运行只读数学讨论或可写工程任务。用 SQLite 保存跨会话的任务和决策。此版本是离线测试过的原型，真实宿主和模型需自行联调。
+GemPT 是一个本地 MCP 服务。Gemini 理解需求、拆分任务、派单、核查证据并向用户汇报。GPT 通过 Codex 执行。复杂数学交由 math 推理模型讨论，用户决定方案。编程、调试、测试和实验交由 work 模型。角色对应的模型和推理强度均可配置。SQLite 保存跨会话的任务和决策。
+
+Gemini 不直接运行命令、编辑代码、调整配置或代做实验。若 GPT 受阻，Gemini 汇报原因和缺少的证据。安装、升级和权限变更由用户或其明确授权的本机 Codex 处理。Hub 对项目派单实施权限检查，IDE 自带工具的权限仍由宿主管理。
 
 ## 0.4 原生会话预览
 
@@ -11,17 +13,17 @@ GemPT 是一个本地 MCP 服务。Gemini 负责对话和验收，Codex CLI 按�
 
 已有单项目安装可直接按 [P1 全局部署与验收](P1.md) 添加 gempt_hub。让 Gemini 通过项目名找到已登记的 Git 仓库，按目录恢复任务历史。每次调用显式绑定目标项目，默认关闭 work。安装器不会批量接入其他项目，也不会导入 Codex 原生聊天。
 
-> 请阅读 [P1.md](https://github.com/wenyaoyu921/gempt-math/blob/main/P1.md)，安装全局 gempt_hub，只登记我的既有测试项目，验证可从其他工作区读取已完成任务。不要调用真实模型。
+使用稳定版时由本机 Codex 按 [P1.md](P1.md) 安装。预览版请按 [P1_1.md](P1_1.md) 升级。刷新服务后再让 Gemini 核查项目和旧任务。
 
 ## 0.2 版本升级
 
-已部署的项目请让 Gemini 按 [P0 升级与验收](P0.md) 操作。新版的 work 报告需要命令与文件证据才能 accept。旧历史和决定仍可读取，旧实验需要重新补证。Git 审计来源与许可见 [第三方声明](THIRD_PARTY_NOTICES.md)。
+旧单项目升级由本机 Codex 按 [P0 升级与验收](P0.md) 操作。新版的 work 报告需要命令与文件证据才能 accept。旧历史和决定仍可读取，旧实验需要重新补证。Git 审计来源与许可见 [第三方声明](THIRD_PARTY_NOTICES.md)。
 
-## 让 Antigravity IDE 自动配置单项目模式
+## 让本机 Codex 配置单项目模式
 
-在 Gemini 中发送这句话即可开始。默认仅配置独立的 gempt-test 工作区。
+在工具仓库的本机 Codex 中发送以下指令。默认仅配置独立的 gempt-test 工作区。
 
-> 请按 [README_AI.md](https://github.com/wenyaoyu921/gempt-math/blob/main/README_AI.md) 在本机自动部署 GemPT。执行离线测试，合并工作区配置并验证 IDE 的 history 工具。保留已有设置，不改全局配置，不发起真实模型调用。
+> 请按仓库中的 README_AI.md 在本机部署 GemPT。执行离线测试，合并工作区配置并验证本机 MCP 子进程。保留已有设置，不改全局配置，不发起额外模型调用。报告结果后停止，IDE 内的 history 由 Gemini 核查。
 
 详细步骤和回退方式见 [自动配置说明](README_AI.md)。完成自动配置后无需再做下面的手动配置。
 

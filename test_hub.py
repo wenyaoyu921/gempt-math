@@ -201,7 +201,7 @@ class InstallerTest(unittest.TestCase):
 
     def test_zero_bytes_and_repeat(self):
         self.cfg.touch()
-        self.assertIn("8 tools",self.setup_hub())
+        self.assertIn("0.4.0, 8 tools, act.session",self.setup_hub())
         self.assertNotIn("Updated:",self.setup_hub())
         self.assertEqual(len(list(self.base.glob("*.bak"))),1)
 
@@ -252,8 +252,26 @@ class InstallerTest(unittest.TestCase):
         rule.write_bytes(legacy)
         self.setup_hub()
         self.assertIn(b"gempt-hub-native-v1",rule.read_bytes())
+        self.assertIn(b"gempt-hub-coordinator-v1",rule.read_bytes())
         self.assertEqual(len(list(rule.parent.glob("*.bak"))),1)
         rule.write_bytes(legacy+b"\nMy own changes")
         with self.assertRaises(ValueError):
             self.setup_hub()
         self.assertTrue(rule.read_bytes().endswith(b"My own changes"))
+
+    def test_upgrade_first_preview_with_windows_line_endings(self):
+        rule=self.base/"rules"/"gempt-hub.md"
+        rule.parent.mkdir()
+        current=(self.app/"HUB_RULES.md").read_bytes()
+        preview=current.split(b"<!-- gempt-hub-coordinator-v1 -->")[0].rstrip()
+        old=b"\xef\xbb\xbf"+b"\r\n".join(preview.splitlines())+b"\r\n"
+        rule.write_bytes(old)
+        self.setup_hub()
+        self.assertEqual(rule.read_bytes(),current)
+        self.assertEqual([p.read_bytes() for p in rule.parent.glob("*.bak")],[old])
+        self.assertNotIn("Updated:",self.setup_hub())
+        custom=old+b"Local rule\r\n"
+        rule.write_bytes(custom)
+        with self.assertRaises(ValueError):
+            self.setup_hub()
+        self.assertEqual(rule.read_bytes(),custom)

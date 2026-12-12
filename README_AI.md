@@ -1,6 +1,6 @@
-# 让 Gemini 配置 GemPT
+# 让本机 Codex 配置 GemPT
 
-适用环境为 Windows、Antigravity IDE、Python 3.11+、Git 以及已登录的 Codex CLI。安装到独立测试工作区。以下步骤由 Gemini 依次执行，用户无需手改 JSON。
+适用环境为 Windows、Antigravity IDE、Python 3.11+、Git 以及已登录的 Codex CLI。安装到独立测试工作区。前两节的本地操作由用户或用户授权的本机 Codex 执行。Gemini 只负责沟通、派单和核查，无需执行命令或修改 JSON。
 
 ## 1　定位工程并检查环境
 
@@ -50,7 +50,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Setup failed' }
 - 脚本会在修改已有文件前生成同目录 .gempt-时间戳.bak。重复运行相同配置不会叠加规则。已有同名异配置、含注释的 JSON 或重复键会停止，不要清空文件。如需回退，先停止服务器，对照本次 Updated 和 Backup 记录逐个恢复，保留后续修改。新建的 MCP 配置只移除本次的 gempt 条目。不要删除工作区、其他服务或记忆库。
 - 本地配置使用 [Antigravity IDE 的工作区 MCP 文件](https://antigravity.google/docs/mcp/)。仅用于可信的本机测试目录，勿把绝对路径、备份和凭证提交到 Git。对工作区中任何 MCP 启动命令的变更都先审查再加载。
 
-## 3　验证 IDE 实际连接
+## 3　由 Gemini 核查 IDE 实际连接
 
 看到 Local MCP OK 只代表子进程自检通过。用 Antigravity IDE 将 gempt-test 作为工作区根目录打开。保存当前会话内容，避免强制关窗。若当前代理无法切换窗口，只让用户打开该目录并在新会话发送下方指令。
 

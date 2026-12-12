@@ -28,7 +28,9 @@ class Hub:
         tool("register_project","Activate only a locally pre-approved staged ID. Cannot add paths or enable writes.",
              {"project":STR},["project"]),
         tool("select_project","Resolve exact ID, label, unique folder name or absolute workspace path. "
-             "Check returned root. No mutable default. Pass project and binding to each call.",
+             "Check returned root. No mutable default. Pass project and binding to each call. "
+             "Coordinate and review only. Delegate code and tests via act/work. "
+             "Do not run shell commands or edit files yourself. For review-only requests, use read tools only.",
              {"query":STR},["query"]),
         tool("project_status","Return path, Git branch, model settings and task counts for an exact project ID.",
              {"project":STR},["project"]),
