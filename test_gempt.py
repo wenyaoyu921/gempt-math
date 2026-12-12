@@ -1,4 +1,5 @@
 import json
+import sqlite3
 from pathlib import Path
 import subprocess
 import sys
@@ -141,3 +142,21 @@ class Test(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "math_effort"):
             self.act("math")
         self.assertFalse(self.p.history())
+
+    def test_db_commit_and_close(self):
+        with self.p.db() as con:
+            con.execute("CREATE TABLE probe (n INTEGER)")
+            con.execute("INSERT INTO probe VALUES (1)")
+        with self.assertRaises(sqlite3.ProgrammingError):
+            con.execute("SELECT 1")
+        with self.p.db() as check:
+            self.assertEqual(check.execute("SELECT n FROM probe").fetchone()[0], 1)
+
+    def test_db_rollback_and_close(self):
+        with self.assertRaisesRegex(RuntimeError, "abort"):
+            with self.p.db() as con:
+                con.execute("INSERT INTO events(task) VALUES ('discard')")
+                raise RuntimeError("abort")
+        with self.assertRaises(sqlite3.ProgrammingError):
+            con.execute("SELECT 1")
+        self.assertEqual(self.p.history("discard"), [])

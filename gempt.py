@@ -1,5 +1,6 @@
 """Project-local Gemini-to-Codex bridge, Python 3.11+."""
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -53,10 +54,13 @@ class Project:
               seq INTEGER PRIMARY KEY, task TEXT, action TEXT, note TEXT, state TEXT,
               model TEXT, at TEXT DEFAULT CURRENT_TIMESTAMP)""")
 
+    @contextlib.contextmanager
     def db(self):
-        con = sqlite3.connect(self.path)
-        con.row_factory = sqlite3.Row
-        return con
+        # The connection context commits or rolls back but does not close.
+        with contextlib.closing(sqlite3.connect(self.path)) as con:
+            con.row_factory = sqlite3.Row
+            with con:
+                yield con
 
     def history(self, task=""):
         with self.db() as db:
