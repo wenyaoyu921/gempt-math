@@ -3,7 +3,15 @@ ywy's  AI-based project
 
 GemPT 是一个本地 MCP 服务。Gemini 负责对话和验收，Codex CLI 按角色运行只读数学讨论或可写工程任务。用 SQLite 保存跨会话的任务和决策。此版本是离线测试过的原型，真实宿主和模型需自行联调。
 
-## Windows 快速开始
+## 让 Antigravity IDE 自动配置
+
+在 Gemini 中发送这句话即可开始。默认仅配置独立的 gempt-test 工作区。
+
+> 请按 [README_AI.md](https://github.com/wenyaoyu921/gempt-math/blob/main/README_AI.md) 在本机自动部署 GemPT。执行离线测试，合并工作区配置并验证 IDE 的 history 工具。保留已有设置，不改全局配置，不发起真实模型调用。
+
+详细步骤和回退方式见 [自动配置说明](README_AI.md)。完成自动配置后无需再做下面的手动配置。
+
+## Windows 手动配置
 
 需要 Python 3.11+、Git、已登录的 Codex CLI、支持 stdio MCP 的 Gemini 客户端。先在独立、可信、无敏感文件的 Git 工作副本试运行。把本工具装在工作副本以外。以下命令在本仓库根目录运行。
 
@@ -11,7 +19,7 @@ GemPT 是一个本地 MCP 服务。Gemini 负责对话和验收，Codex CLI 按�
 python -m unittest -v
 codex login status
 codex exec --help
-Copy-Item config.example.toml config.toml
+if (-not (Test-Path config.toml)) { Copy-Item config.example.toml config.toml }
 notepad config.toml
 ```
 
