@@ -5,11 +5,18 @@ from pathlib import Path
 
 from gempt import Project, STR, TOOLS, call_local, execute, load_config, require, serve, tool
 from projects import Registry
+import sessions
+import native
 
 
 def routed_tool(original):
     schema = original["inputSchema"]
     props = dict(schema["properties"], project=STR, binding=STR)
+    if original["name"]=="act":
+        props["session"]={"type":"string","enum":["native","fresh","temporary","fork"],
+            "description":"Opt in with native. Same-task turns then auto-resume by branch and role. "
+                          "fresh starts a new thread. temporary is one turn. fork requires fork_from."}
+        props["fork_from"]={"type":"string","description":"Exact authorized source thread UUID"}
     return tool(original["name"], "Use exact project ID and binding from select_project. "
                 +original["description"],props,["project","binding",*schema["required"]])
 
@@ -25,6 +32,9 @@ class Hub:
              {"query":STR},["query"]),
         tool("project_status","Return path, Git branch, model settings and task counts for an exact project ID.",
              {"project":STR},["project"]),
+        tool("list_sessions","GemPT native session metadata for this project and branch. "
+             "Use select_project first. No transcript or model call.",
+             {"project":STR,"binding":STR,"task":STR},["project","binding"]),
         *map(routed_tool,TOOLS)
     ]
 
@@ -55,12 +65,29 @@ class Hub:
         if name=="act" and not writable:
             require(args["action"] in ("math","decide","retry","cancel","recover"),
                     "Read-only registration: no work or acceptance")
+        mode=args.pop("session",None)
+        source=args.pop("fork_from",None)
+        if mode is not None or source is not None:
+            require(name=="act" and args.get("action") in ("math","work","retry") and
+                    mode in ("native","fresh","temporary","fork"),"Invalid session selection")
+            require((mode=="fork")==bool(source),"Use fork_from only with fork")
+            if source:
+                native.thread_id(source)
+
         def guarded_worker(root,model,role,prompt,timeout,effort,record):
             require(reg.resolve(project)==meta,"Registration or branch changed before launch")
             record["branch"] = meta["branch"]
+            if mode in ("fork","fresh","native"):
+                record.update(transport="app-server",session_op="pending")
+            selected=sessions.choose(p,meta["branch"],record["task"],role,mode,source)
+            if selected:
+                return native.run(root,model,role,prompt,timeout,effort,record,*selected)
             return self.run(root,model,role,prompt,timeout,effort,record)
 
         p=Project(Path(meta["root"]),dict(self.cfg,allow_work=writable),guarded_worker,reg.home)
+        if name=="list_sessions":
+            return dict(project=project,branch=meta["branch"],
+                        sessions=sessions.bindings(p,meta["branch"],args.get("task")))
         if name=="act" and args.get("action")=="accept":
             record=p.evidence(args["task"],args["version"])
             require(record.get("branch",meta["branch"])==meta["branch"],

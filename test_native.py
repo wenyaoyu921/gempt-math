@@ -1,0 +1,227 @@
+"""Protocol fixture runs a real child process, without an account or network."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from gempt import Project
+from hub import Hub
+import native
+from projects import Registry
+import sessions
+
+
+FAKE = r'''
+import json,sys,pathlib,uuid,os,time
+db=pathlib.Path(sys.argv[1])
+def send(**msg):
+    print(json.dumps(msg),flush=True)
+for line in sys.stdin:
+    req=json.loads(line)
+    method=req.get("method")
+    if "id" not in req:
+        continue
+    rid=req["id"]
+    a=req["params"]
+    mode=os.getenv("GEMPT_TEST_MODE","")
+    threads=json.loads(db.read_text()) if db.exists() else {}
+    if method=="initialize":
+        out={"userAgent":"fake"}
+    elif method=="config/read":
+        out={"config":{}}
+    elif method=="thread/list":
+        out={"data":list(threads.values())}
+    elif method=="thread/read":
+        if a["threadId"] not in threads or mode=="gone":
+            send(id=rid,error={"message":"not found","code":-1})
+            continue
+        thread=threads[a["threadId"]]
+        if mode=="moved":
+            thread["cwd"]=str(db.parent)
+        out=dict(thread=thread)
+    elif method in ("thread/start","thread/resume","thread/fork"):
+        assert a["approvalPolicy"]=="never"
+        assert a.get("ephemeral",False)==False
+        assert pathlib.Path(a["cwd"]).samefile(".")
+        ident=a["threadId"] if method=="thread/resume" else str(uuid.uuid4())
+        thread=dict(id=ident,ephemeral=False,modelProvider="openai",cwd=a["cwd"])
+        if method=="thread/fork":
+            thread["forkedFromId"]=a["threadId"]
+        threads[ident]=thread
+        db.write_text(json.dumps(threads))
+        sandbox="readOnly" if a["sandbox"]=="read-only" else "workspaceWrite"
+        if mode=="wrong":
+            sandbox="dangerFullAccess"
+        out=dict(model=a["model"],cwd=a["cwd"],modelProvider="openai",thread=thread,
+                 approvalPolicy="never",sandbox={"type":sandbox})
+    elif method=="turn/start":
+        db.with_suffix(".sent").touch()
+        if mode=="approval":
+            send(method="item/commandExecution/requestApproval",id=123,params={})
+            continue
+        if mode=="timeout":
+            time.sleep(10)
+        assert a["threadId"]==ident and a["sandboxPolicy"]["type"]==sandbox
+        assert a["sandboxPolicy"]["networkAccess"]==False and a["approvalPolicy"]=="never"
+        assert a["model"]==("reason" if sandbox=="readOnly" else "code")
+        assert a["effort"]==("high" if sandbox=="readOnly" else "medium")
+        tid=str(uuid.uuid4())
+        def item(kind,turn=tid,**data):
+            send(method="item/completed",params=dict(threadId=ident,turnId=turn,item=dict(type=kind,**data)))
+        item("agentMessage",text="interim",phase="commentary")
+        send(id=rid,result={"turn":{"id":tid}})
+        if sandbox=="workspaceWrite":
+            pathlib.Path("artifact.txt").write_text("example")
+            item("fileChange",status="completed")
+            item("commandExecution",command="python verify.py",aggregatedOutput="42",status="completed",exitCode=0)
+        item("agentMessage",phase="final_answer",text="answer")
+        item("agentMessage",turn="other",text="wrong answer")
+        send(method="turn/completed",params=dict(threadId=ident,turn=dict(id=tid,status="completed")))
+        continue
+    else:
+        raise RuntimeError(method)
+    send(id=rid,result=out)
+'''
+
+
+class NativeTest(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base=Path(temp.name).resolve()
+        self.root=base/"工作区 lab"
+        subprocess.run(["git","init","-q",str(self.root)],check=True)
+        self.reg=Registry(base/"home")
+        self.reg.add("demo","Demo",self.root,True)
+        self.cfg=dict(math="reason",work="code",math_effort="high",work_effort="medium",
+                      daily=15,rounds=8,timeout=10,chars=48000)
+        self.store=base/"store.json"
+        self.hub=Hub(self.cfg,self.reg)
+        self.p=Project(self.root,self.cfg,home=self.reg.home)
+        real=subprocess.Popen
+        def spawn(cmd,*args,**kw):
+            if len(cmd)>1 and cmd[1]=="app-server":
+                return real([sys.executable,"-I","-u","-c",FAKE,str(self.store)],*args,**kw)
+            return real(cmd,*args,**kw)
+        mock=patch("native.subprocess.Popen",side_effect=spawn)
+        mock.start()
+        self.addCleanup(mock.stop)
+        lookup=patch("native.shutil.which",return_value="codex")
+        lookup.start()
+        self.addCleanup(lookup.stop)
+
+    def call(self,name,**params):
+        binding=self.reg.resolve("demo")["binding"]
+        return self.hub.dispatch(name,dict(project="demo",binding=binding,**params))
+
+    def act(self,action,task="test",**kw):
+        history=self.p.history(task)
+        result=self.call("act",task=task,version=history[-1]["seq"] if history else 0,
+                         action=action,note="test",**kw)["result"]
+        if result["state"]!="running":
+            return result
+        limit=time.monotonic()+15
+        while time.monotonic()<limit:
+            row=self.p.history(task)[-1]
+            if row["state"]!="running":
+                return row
+            time.sleep(.02)
+        self.fail("timeout")
+
+    def report(self,action,task="test",**kw):
+        row=self.act(action,task,**kw)
+        self.assertEqual(row["note"],"answer")
+        return self.p.evidence(task,row["seq"])
+
+    def test_restart_and_roles(self):
+        one=self.report("math",session="native")
+        self.hub=Hub(self.cfg,Registry(self.reg.home))
+        two=self.report("math")
+        self.assertEqual(two["session_op"],"resume")
+        self.assertEqual(one["thread_id"],two["thread_id"])
+        self.assertNotEqual(one["turn_id"],two["turn_id"])
+        self.act("decide")
+        code=self.report("work")
+        self.assertNotEqual(code["thread_id"],one["thread_id"])
+        self.assertEqual(code["commands"][0]["output"],"42")
+        self.assertEqual(len(self.call("list_sessions")["sessions"]),2)
+        self.assertEqual(self.act("accept",command_index=0,artifact="artifact.txt")["state"],"done")
+
+    def test_explicit_fork(self):
+        one=self.report("math",session="native")
+        two=self.report("math","other",session="fork",fork_from=one["thread_id"])
+        self.assertNotEqual(two["thread_id"],one["thread_id"])
+        self.assertEqual(two["forked_from"],one["thread_id"])
+        three=self.report("math","other",session="fresh")
+        self.assertNotEqual(three["thread_id"],two["thread_id"])
+
+    def test_failure_does_not_fallback(self):
+        first=self.report("math",session="native")
+        self.store.with_suffix(".sent").unlink()
+        with patch.dict(os.environ,GEMPT_TEST_MODE="gone"):
+            self.assertEqual(self.act("math")["state"],"failed")
+        self.assertFalse(self.store.with_suffix(".sent").exists())
+        self.assertEqual(self.report("retry")["thread_id"],first["thread_id"])
+
+    def test_blacklisted_thread(self):
+        self.report("math",session="native")
+        self.store.with_suffix(".sent").unlink()
+        with patch.dict(os.environ,GEMPT_TEST_MODE="moved"):
+            self.assertEqual(self.act("math")["state"],"failed")
+        self.assertFalse(self.store.with_suffix(".sent").exists())
+
+    def test_sandbox_mismatch_no_prompt(self):
+        with patch.dict(os.environ,GEMPT_TEST_MODE="wrong"):
+            self.assertEqual(self.act("math",session="native")["state"],"failed")
+        self.assertFalse(self.store.with_suffix(".sent").exists())
+
+    def test_decline_approval(self):
+        with patch.dict(os.environ,GEMPT_TEST_MODE="approval"):
+            self.assertIn("No permission granted",self.act("math",session="native")["note"])
+
+    def test_external_permission_is_scoped_and_single_use(self):
+        with native.isolated(self.root,10) as client:
+            source=client.open("start",None,"reason","math")
+            self.assertEqual(client.candidates()[0]["thread"],source)
+        sessions.permit(self.p,self.reg.resolve("demo")["branch"],"test","math",source)
+        self.assertFalse(sessions.permitted(self.p,"other","test","math",source))
+        self.assertEqual(self.report("math",session="fork",fork_from=source)["forked_from"],source)
+        self.assertFalse(sessions.permitted(self.p,self.reg.resolve("demo")["branch"],"test","math",source))
+
+    def test_wrong_role_fork_refused(self):
+        item=self.report("math",session="native")
+        self.assertEqual(self.act("work","other",session="fork",fork_from=item["thread_id"])["state"],"failed")
+
+    def test_timeout(self):
+        self.cfg["timeout"]=1
+        with patch.dict(os.environ,GEMPT_TEST_MODE="timeout"):
+            self.assertEqual(self.act("math",session="native")["state"],"failed")
+
+    def test_read_only_unchanged(self):
+        self.reg.change("demo","read-only")
+        with self.assertRaises(ValueError):
+            self.act("work",session="native")
+        self.assertEqual(self.call("list_sessions")["sessions"],[])
+
+    def test_list_filtered_current_branch(self):
+        self.report("math",session="native")
+        subprocess.run(["git","-C",str(self.root),"symbolic-ref","HEAD","refs/heads/different"],
+                       check=True)
+        self.assertEqual(self.call("list_sessions")["sessions"],[])
+
+    def test_temporary_does_not_detach(self):
+        one=self.report("math",session="native")
+        self.hub.run=lambda *args:"answer"
+        second=self.report("math",session="temporary")
+        self.assertNotIn("thread_id",second)
+        self.assertEqual(self.report("math")["thread_id"],one["thread_id"])
+
+    def test_fork_failure_retry_no_temporary_fallback(self):
+        self.hub.run=lambda *args:self.fail("unexpected CLI call")
+        self.assertEqual(self.act("math",session="fork",fork_from="1"*32)["state"],"failed")
+        self.assertIn("No recoverable", self.act("retry")["note"])

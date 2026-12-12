@@ -190,7 +190,7 @@ class InstallerTest(unittest.TestCase):
         self.app=self.home/"app"
         self.app.mkdir()
         import shutil
-        for name in ("hub.py","gempt.py","git_audit.py","evidence.py","projects.py","HUB_RULES.md"):
+        for name in ("hub.py","sessions.py","native.py","gempt.py","git_audit.py","evidence.py","projects.py","HUB_RULES.md"):
             shutil.copy(Path(__file__).parent/name,self.app/name)
         shutil.copy(Path(__file__).parent/"config.example.toml",self.app/"config.toml")
 
@@ -201,7 +201,7 @@ class InstallerTest(unittest.TestCase):
 
     def test_zero_bytes_and_repeat(self):
         self.cfg.touch()
-        self.assertIn("7 tools",self.setup_hub())
+        self.assertIn("8 tools",self.setup_hub())
         self.assertNotIn("Updated:",self.setup_hub())
         self.assertEqual(len(list(self.base.glob("*.bak"))),1)
 
@@ -244,3 +244,16 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(json.loads(replies[1]["content"][0]["text"])["result"][0]["state"],"done")
         self.assertTrue(replies[2]["isError"])
         self.assertEqual(project.history("unsafe"),[])
+
+    def test_upgrade_rule_preserves_edits(self):
+        rule=self.base/"rules"/"gempt-hub.md"
+        rule.parent.mkdir()
+        legacy=(self.app/"HUB_RULES.md").read_bytes().split(b"<!-- gempt-hub-native-v1 -->")[0].rstrip()
+        rule.write_bytes(legacy)
+        self.setup_hub()
+        self.assertIn(b"gempt-hub-native-v1",rule.read_bytes())
+        self.assertEqual(len(list(rule.parent.glob("*.bak"))),1)
+        rule.write_bytes(legacy+b"\nMy own changes")
+        with self.assertRaises(ValueError):
+            self.setup_hub()
+        self.assertTrue(rule.read_bytes().endswith(b"My own changes"))
