@@ -53,6 +53,22 @@ class HubTest(unittest.TestCase):
             time.sleep(.02)
         self.fail("Worker did not finish")
 
+    def test_gemini_skill_example_through_rpc(self):
+        skill=Path(__file__).parent/"skills"/"gempt-deliberate"/"SKILL.md"
+        sample=skill.read_text(encoding="utf8").split("```json",1)[1].split("```",1)[0]
+        params=dict(json.loads(sample),**self.beta)
+        self.assertEqual(params["action"],"discuss")
+        msg=dict(id=1,method="tools/call",params=dict(name="act",arguments=params))
+        result=rpc(self.hub,msg)["result"]
+        self.assertFalse(result["isError"],result)
+        rows=self.wait(self.beta,params["task"])
+        self.assertEqual(rows[-1]["state"],"discussion")
+        self.assertEqual(self.calls[0][1],"discuss")
+        self.assertIn(params["note"],self.calls[0][2])
+        self.assertTrue(rpc(self.hub,msg)["result"]["isError"])
+        self.assertEqual(len(self.calls),1)
+        self.assertEqual(self.call("project_status",project="beta")["models"]["discuss"],"reason")
+
     def test_same_ids_and_decisions(self):
         for selected in (self.alpha,self.beta):
             self.call("act",**selected,task="same",version=0,action="math",note=selected["project"])
@@ -193,6 +209,8 @@ class InstallerTest(unittest.TestCase):
         for name in ("hub.py","sessions.py","native.py","gempt.py","git_audit.py","evidence.py","projects.py","HUB_RULES.md"):
             shutil.copy(Path(__file__).parent/name,self.app/name)
         shutil.copy(Path(__file__).parent/"config.example.toml",self.app/"config.toml")
+        shutil.copytree(Path(__file__).parent/"skills",self.app/"skills")
+        self.skill=self.base/"skills"/"gempt-deliberate"/"SKILL.md"
 
     def setup_hub(self,remove=False):
         with contextlib.redirect_stdout(io.StringIO()) as log,patch("setup_hub.shutil.which",return_value="ok"):
@@ -201,7 +219,8 @@ class InstallerTest(unittest.TestCase):
 
     def test_zero_bytes_and_repeat(self):
         self.cfg.touch()
-        self.assertIn("0.4.0, 8 tools, act.session",self.setup_hub())
+        self.assertIn("0.4.1, 8 tools, act.session, discuss",self.setup_hub())
+        self.assertIn("gempt-deliberate",self.skill.read_text(encoding="utf8"))
         self.assertNotIn("Updated:",self.setup_hub())
         self.assertEqual(len(list(self.base.glob("*.bak"))),1)
 
@@ -213,6 +232,25 @@ class InstallerTest(unittest.TestCase):
         self.setup_hub(True)
         self.assertEqual(json.loads(self.cfg.read_bytes()),obj)
         self.assertFalse((self.base/"rules"/"gempt-hub.md").exists())
+        self.assertFalse(self.skill.exists())
+
+    def test_custom_skill_blocks_install_before_changes(self):
+        self.skill.parent.mkdir(parents=True)
+        self.skill.write_bytes(b"User skill")
+        for remove in (False,True):
+            with self.assertRaisesRegex(ValueError,"Different gempt-deliberate"):
+                self.setup_hub(remove)
+            self.assertEqual(self.skill.read_bytes(),b"User skill")
+            self.assertFalse(self.cfg.exists())
+            self.assertFalse((self.base/"rules").exists())
+
+    def test_remove_keeps_neighbouring_skills(self):
+        self.setup_hub()
+        other=self.skill.with_name("local.md")
+        other.write_bytes(b"user data")
+        self.setup_hub(True)
+        self.assertTrue(other.exists())
+        self.assertFalse(self.skill.exists())
 
     def test_conflict(self):
         for s in ("{",'{"mcpServers":{"gempt_hub":{}}}'):

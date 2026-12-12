@@ -120,7 +120,9 @@ def setup(root, app=APP):
     template = (app/"GEMINI.md").read_bytes()
     if prior is None:
         instructions = template
-    elif template.decode().split("<!-- gempt:evidence-v1 -->")[0].strip().splitlines() == prior.decode("utf-8-sig").strip().splitlines():
+    elif any(template.decode().split(marker,1)[0].strip().splitlines() ==
+             prior.decode("utf-8-sig").strip().splitlines()
+             for marker in ("<!-- gempt:evidence-v1 -->","<!-- gempt:deliberate-v1 -->")):
         instructions = template
     elif template.decode().splitlines() == prior.decode("utf-8-sig").splitlines():
         instructions = prior
@@ -129,9 +131,9 @@ def setup(root, app=APP):
         if marker in prior:
             check(b"<!-- gempt:end -->" in prior, "Incomplete GemPT rule block")
             instructions = prior
-            revision = b"<!-- gempt:evidence-v1 -->"
-            if revision not in prior:
-                instructions += b"\n" + template[template.index(revision):]
+            for revision in (b"<!-- gempt:evidence-v1 -->",b"<!-- gempt:deliberate-v1 -->"):
+                if revision not in instructions:
+                    instructions += b"\n" + template[template.index(revision):]
         else:
             instructions = prior + b"\n\n" + marker + b"\n" + template + b"\n<!-- gempt:end -->\n"
     root.mkdir(parents=True,exist_ok=True)

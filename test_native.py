@@ -149,6 +149,24 @@ class NativeTest(unittest.TestCase):
         self.assertEqual(reply["text"],prompt)
         self.assertEqual(reply["utf8"],1,"Mock must use UTF-8 even on non-UTF-8 hosts")
 
+    def test_discuss_native_readonly_and_separate(self):
+        self.reg.change("demo","read-only")
+        start=self.report("discuss",session="native")
+        self.assertEqual(start["sandbox"],"read-only")
+        self.assertEqual(start["session_op"],"start")
+        self.hub=Hub(self.cfg,Registry(self.reg.home))
+        math=self.report("math")
+        self.assertNotEqual(math["thread_id"],start["thread_id"])
+        again=self.report("discuss")
+        self.assertEqual(again["session_op"],"resume")
+        self.assertEqual(again["thread_id"],start["thread_id"])
+        self.assertNotEqual(again["turn_id"],start["turn_id"])
+        self.assertEqual({s["role"] for s in self.call("list_sessions")["sessions"]},{"discuss","math"})
+        self.act("decide")
+        with self.assertRaisesRegex(ValueError,"Read-only"):
+            self.act("work")
+        self.assertFalse((self.root/"artifact.txt").exists())
+
     def test_restart_and_roles(self):
         one=self.report("math",session="native")
         self.hub=Hub(self.cfg,Registry(self.reg.home))

@@ -65,7 +65,7 @@ class Client:
         self.timer.daemon=True
         self.timer.start()
         try:
-            self.request("initialize",dict(clientInfo=dict(name="gempt",version="0.4.0"),capabilities={}))
+            self.request("initialize",dict(clientInfo=dict(name="gempt",version="0.4.1"),capabilities={}))
             self.send(dict(method="initialized",params={}))
             return self
         except BaseException:
@@ -163,7 +163,7 @@ class Client:
         return result
 
     def open(self,mode,source,model,role):
-        sandbox="read-only" if role=="math" else "workspace-write"
+        sandbox="workspace-write" if role=="work" else "read-only"
         common=dict(cwd=str(self.root),model=model,modelProvider="openai",
                     sandbox=sandbox,approvalPolicy="never")
         require(mode in ("start","resume","fork"),"Invalid thread operation")
@@ -180,7 +180,7 @@ class Client:
         require(same_root(reply.get("cwd"),self.root) and reply.get("model")==model
                 and reply.get("modelProvider")=="openai","Unexpected Codex cwd, model or provider")
         policy=reply.get("sandbox",{})
-        expected="readOnly" if role=="math" else "workspaceWrite"
+        expected="workspaceWrite" if role=="work" else "readOnly"
         require(reply.get("approvalPolicy")=="never" and policy.get("type")==expected
                 and policy.get("networkAccess",False) is False and
                 all(same_root(p,self.root) for p in policy.get("writableRoots",[])),
@@ -188,7 +188,7 @@ class Client:
         return ident
 
     def turn(self,ident,model,role,effort,prompt,record):
-        policy=dict(type="readOnly" if role=="math" else "workspaceWrite",networkAccess=False)
+        policy=dict(type="workspaceWrite" if role=="work" else "readOnly",networkAccess=False)
         if role=="work":
             policy.update(writableRoots=[],excludeSlashTmp=False,excludeTmpdirEnvVar=False)
         params=dict(threadId=ident,cwd=str(self.root),model=model,approvalPolicy="never",
@@ -259,7 +259,7 @@ def isolated(root,timeout):
 
 def run(root,model,role,prompt,timeout,effort,record,mode,source):
     record.update(transport="app-server",session_op=mode,effort=effort,approval="never",
-                  sandbox="read-only" if role=="math" else "workspace-write")
+                  sandbox="workspace-write" if role=="work" else "read-only")
     if mode=="resume":
         record["requested_thread"]=source
     with isolated(root,timeout) as client:

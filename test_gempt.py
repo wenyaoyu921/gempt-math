@@ -26,6 +26,46 @@ class Test(unittest.TestCase):
         events = self.p.history(task)
         return self.p.act(task,events[-1]["seq"] if events else 0,action,note,False)
 
+    def test_discussion_is_independent_and_requires_decision(self):
+        self.act("math",task="previous")
+        self.act("decide","old recommendation",task="previous")
+        self.cfg.update(discuss="critic-c",discuss_effort="medium")
+        row=self.act("discuss","compare A and B")
+        self.assertEqual(row["state"],"discussion")
+        self.assertEqual(self.calls[-1][1:3],("critic-c","discuss"))
+        self.assertEqual(self.calls[-1][5],"medium")
+        self.assertNotIn("old recommendation",self.calls[-1][3])
+        with self.assertRaises(ValueError):
+            self.act("work")
+        self.act("discuss","counterexample")
+        self.assertIn("test report",self.calls[-1][3])
+        self.act("decide","choose A")
+        self.act("math","check assumptions")
+        with self.assertRaises(ValueError):
+            self.act("work")
+        self.act("decide","choose B after review")
+        self.assertEqual(self.act("work")["state"],"review")
+        self.assertIn("choose B after review",self.calls[-1][3])
+        self.assertEqual(self.act("discuss","revisit")["state"],"discussion")
+        with self.assertRaises(ValueError):
+            self.act("accept")
+
+    def test_discuss_retry_and_budget(self):
+        self.cfg.update(rounds=2,math_effort="high")
+        with patch.object(self.p,"run",side_effect=ValueError("offline")):
+            self.assertEqual(self.act("discuss")["state"],"failed")
+        self.assertEqual(self.act("retry")["state"],"discussion")
+        self.assertEqual(self.calls[-1][1:3],("reason-a","discuss"))
+        self.assertEqual(self.calls[-1][5],"high")
+        with self.assertRaisesRegex(ValueError,"Task limit"):
+            self.act("discuss")
+
+    def test_discuss_no_silent_model_change(self):
+        self.cfg["discuss"]=""
+        with self.assertRaisesRegex(ValueError,"model"):
+            self.act("discuss")
+        self.assertFalse(self.p.history())
+
     def test_flow(self):
         self.assertEqual(self.act("math")["state"],"discussion")
         with self.assertRaises(ValueError):
@@ -119,7 +159,8 @@ class Test(unittest.TestCase):
     def test_effort_by_role(self):
         from gempt import execute
         import tomllib
-        self.cfg.update(tomllib.loads(Path("config.example.toml").read_text()))
+        self.cfg.update(tomllib.loads(Path("config.example.toml").read_text(encoding="utf8")))
+        self.cfg.update(discuss="critic-c",discuss_effort="medium")
         self.p.run = execute
         commands = []
         run = subprocess.run
@@ -130,11 +171,12 @@ class Test(unittest.TestCase):
             Path(cmd[cmd.index("-o")+1]).write_text("ok")
             return subprocess.CompletedProcess(cmd, 0)
         with patch("gempt.shutil.which", return_value="codex"), patch("gempt.subprocess.run", side_effect=cli):
+            self.act("discuss")
             self.act("math")
             self.act("decide")
             self.act("work")
-        self.assertEqual(len(commands), 2)
-        for cmd, role, sandbox in zip(commands, ("math","work"), ("read-only","workspace-write")):
+        self.assertEqual(len(commands), 3)
+        for cmd, role, sandbox in zip(commands, ("discuss","math","work"), ("read-only","read-only","workspace-write")):
             self.assertEqual(cmd[cmd.index("-s")+1], sandbox)
             self.assertEqual(cmd[cmd.index("-m")+1], self.cfg[role])
             self.assertEqual(cmd[cmd.index("-c")+1],

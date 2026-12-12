@@ -22,10 +22,24 @@ def require(ok, message):
     if not ok:
         raise ValueError(message)
 
+def role_settings(cfg, role):
+    """Old configurations use the reasoning model for independent design review."""
+    require(role in ("discuss","math","work"), "Unknown role")
+    source = "math" if role == "discuss" and role not in cfg else role
+    return cfg[source], cfg.get(role+"_effort",cfg.get(source+"_effort",""))
+
+BRIEFS = {
+    "discuss": ("只读方案讨论。围绕目标和约束独立判断，提出不同思路、成立条件、代价和失效情形。"
+                "收到候选方案或异议时，同等审查各方假设，给出最强反例、会改变建议的证据与最小验证方案。"
+                "不迎合、不强造分歧。区分事实和假设，保留待用户决定的取舍。禁止运行实验、编写实现、改动文件或代用户决策。"),
+    "math": "只读推导，列出假设、反例、待用户决定的问题。",
+    "work": "在项目内实现并验证。使用工作区相对路径，禁止申请提升权限。保留脚本，执行带断言的检查，终端输出可核实的结果并保存本轮结果文件。禁止修改 .agents、.git 和 GEMINI.md。报告改动、命令、结果、局限；若受阻，明确失败，禁止模拟输出。遇到数学分歧停止并报告。",
+}
+
 def execute(root, model, role, prompt, timeout, effort="", record=None):
     exe = shutil.which("codex")
     require(exe, "Codex CLI missing")
-    sandbox = "read-only" if role == "math" else "workspace-write"
+    sandbox = "workspace-write" if role == "work" else "read-only"
     record = {} if record is None else record
     record.update(sandbox=sandbox, approval="never", effort=effort)
     with tempfile.TemporaryDirectory() as tmp:
@@ -100,8 +114,8 @@ class Project:
             rows = list(db.execute("SELECT * FROM events WHERE task=? ORDER BY seq",(task,)))
             state = rows[-1]["state"] if rows else "new"
             require(version == (rows[-1]["seq"] if rows else 0), "Stale version. Read history.")
-            allowed = {"new":["math","work"], "discussion":["math","decide","cancel"],
-                       "approved":["work","math","cancel"], "review":["accept","work","math","cancel"],
+            allowed = {"new":["discuss","math","work"], "discussion":["discuss","math","decide","cancel"],
+                       "approved":["work","discuss","math","cancel"], "review":["accept","work","discuss","math","cancel"],
                        "failed":["retry","cancel"], "running":["recover"]}
             require(action in allowed.get(state,[]), f"{state} forbids {action}")
             if action in ("decide","accept","cancel","recover"):
@@ -119,22 +133,21 @@ class Project:
                     if action=="retry" else action)
             require(role != "work" or self.cfg.get("allow_work",True),
                     "This registration is read-only. Cannot run work.")
-            model = self.cfg[role]
-            effort = self.cfg.get(role + "_effort", "")
+            model, effort = role_settings(self.cfg,role)
             require(isinstance(effort, str) and re.fullmatch(r"[a-z0-9_-]{0,32}", effort),
                     f"Invalid {role}_effort")
-            require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*",model), "Configure model ID")
+            require(isinstance(model,str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*",model), "Configure model ID")
             used = db.execute("""SELECT count(*) FROM events WHERE state='running'
                                AND date(at)=date('now')""").fetchone()[0]
             require(used < self.cfg["daily"],"Daily call limit (UTC)")
             require(sum(r["state"]=="running" for r in rows)<self.cfg["rounds"],"Task limit")
             require(not db.execute("""SELECT 1 FROM events WHERE state='running' AND
                 seq IN (SELECT max(seq) FROM events GROUP BY task)""").fetchone(),"Workspace busy")
-            memory = [dict(r) for r in db.execute("""SELECT task,action,substr(note,1,800) AS note
+            # Do not bias proposals with unrelated decisions. Keep the current task's constraints.
+            memory = [] if role=="discuss" else [dict(r) for r in db.execute("""SELECT task,action,substr(note,1,800) AS note
                 FROM events WHERE action IN ('accept','decide') AND task!=?
                 ORDER BY seq DESC LIMIT 6""",(task,))]
-            brief = ("只读推导，列出假设、反例、待用户决定的问题。" if role=="math" else
-                     "在项目内实现并验证。使用工作区相对路径，禁止申请提升权限。保留脚本，执行带断言的检查，终端输出可核实的结果并保存本轮结果文件。禁止修改 .agents、.git 和 GEMINI.md。报告改动、命令、结果、局限；若受阻，明确失败，禁止模拟输出。遇到数学分歧停止并报告。")
+            brief = BRIEFS[role]
             history = [(r["action"],r["note"]) for r in rows]
             context = dict(task=task,goal=history[:1],decisions=[x for x in history if x[0]=="decide"],
                            recent=history[-4:],project_notes=memory,request=note)
@@ -151,7 +164,7 @@ class Project:
                 finally:
                     if role == "work":
                         audit.finish(self.root,before,record)
-                end = "discussion" if role=="math" else "review"
+                end = "review" if role=="work" else "discussion"
             except Exception as exc:
                 report = str(exc) if isinstance(exc,ValueError) else type(exc).__name__
                 end = "failed"
@@ -177,11 +190,13 @@ STR = {"type":"string"}
 TOOLS = [
     tool("history","Omit task for project overview. Read latest seq before every action.",
          {"task":STR},[]),
-    tool("act","New task version 0. math for discussion, work for implementation. "
+    tool("act","New task version 0. discuss for read-only proposal comparison or critique, "
+         "math for read-only derivations, work for authorized implementation. "
+         "After either discussion, wait for the user's choice before decide and work. "
          "decide requires user's explicit decision verbatim. accept requires evidence. "
          "recover only after checking stopped process. Poll history after dispatch.",
          {"task":STR,"version":{"type":"integer"},"action":{"type":"string","enum":
-         ["math","work","retry","decide","accept","cancel","recover"]},"note":STR,
+         ["discuss","math","work","retry","decide","accept","cancel","recover"]},"note":STR,
           "command_index":{"type":"integer","minimum":0,"description":"accept only: index in evidence.commands"},
           "artifact":{"type":"string","description":"accept only: exact changed path from evidence.files"}},
          ["task","version","action","note"]),
@@ -208,7 +223,7 @@ def rpc(project,msg):
         version = args.get("protocolVersion")
         result = dict(protocolVersion=version if version in
                       ("2024-11-05","2025-03-26","2025-06-18","2025-11-25") else "2025-06-18",
-                      capabilities={"tools":{}},serverInfo={"name":getattr(project,"server_name","gempt"),"version":"0.4.0"})
+                      capabilities={"tools":{}},serverInfo={"name":getattr(project,"server_name","gempt"),"version":"0.4.1"})
     elif method=="ping":
         result = {}
     elif method=="tools/list":

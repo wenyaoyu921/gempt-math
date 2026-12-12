@@ -1,6 +1,6 @@
 # 让本机 Codex 配置 GemPT
 
-适用环境为 Windows、Antigravity IDE、Python 3.11+、Git 以及已登录的 Codex CLI。安装到独立测试工作区。前两节的本地操作由用户或用户授权的本机 Codex 执行。Gemini 只负责沟通、派单和核查，无需执行命令或修改 JSON。
+适用环境为 Windows、Antigravity IDE、Python 3.11+、Git 以及已登录的 Codex CLI。安装到独立测试工作区。前两节的本地操作由用户或用户授权的本机 Codex 执行。Gemini 负责沟通、独立构思、交叉质疑、派单和核查，无需执行命令或修改 JSON。
 
 ## 1　定位工程并检查环境
 

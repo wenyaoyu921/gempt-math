@@ -1,4 +1,7 @@
 # Verify example model IDs supported by your Codex CLI. No fallback.
+# Optional. Omit both to share math's model/effort. Native threads stay separate.
+# discuss = "gpt-6.3-astra"
+# discuss_effort = "high"
 math = "gpt-6.3-astra"
 math_effort = "high"
 work = "gpt-6.2-sol"

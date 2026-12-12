@@ -69,7 +69,7 @@ def permitted(p,branch,task,role,source):
 
 def permit(p,branch,task,role,source):
     require(re.fullmatch(r"[a-zA-Z0-9_-]{1,64}",task),"Invalid task")
-    require(role in ("math","work"),"Invalid role")
+    require(role in ("discuss","math","work"),"Invalid role")
     source=native.thread_id(source)
     with native.isolated(p.root,25) as client:
         client.inspect(source)
@@ -87,7 +87,7 @@ if __name__=="__main__":
     auth=subs.add_parser("allow-fork")
     auth.add_argument("project")
     auth.add_argument("task")
-    auth.add_argument("role",choices=("math","work"))
+    auth.add_argument("role",choices=("discuss","math","work"))
     auth.add_argument("thread")
     opts=parser.parse_args()
     try:

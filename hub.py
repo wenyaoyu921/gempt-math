@@ -3,7 +3,7 @@ import argparse
 import os
 from pathlib import Path
 
-from gempt import Project, STR, TOOLS, call_local, execute, load_config, require, serve, tool
+from gempt import Project, STR, TOOLS, call_local, execute, load_config, require, role_settings, serve, tool
 from projects import Registry
 import sessions
 import native
@@ -29,7 +29,8 @@ class Hub:
              {"project":STR},["project"]),
         tool("select_project","Resolve exact ID, label, unique folder name or absolute workspace path. "
              "Check returned root. No mutable default. Pass project and binding to each call. "
-             "Coordinate and review only. Delegate code and tests via act/work. "
+             "Think independently, propose alternatives and challenge assumptions. "
+             "Use act/discuss for read-only GPT feedback. Delegate code and tests via act/work. "
              "Do not run shell commands or edit files yourself. For review-only requests, use read tools only.",
              {"query":STR},["query"]),
         tool("project_status","Return path, Git branch, model settings and task counts for an exact project ID.",
@@ -65,12 +66,12 @@ class Hub:
             require(args.pop("binding")==meta["binding"],"Wrong or stale project binding. Select again.")
         writable=meta["access"]=="work"
         if name=="act" and not writable:
-            require(args["action"] in ("math","decide","retry","cancel","recover"),
+            require(args["action"] in ("discuss","math","decide","retry","cancel","recover"),
                     "Read-only registration: no work or acceptance")
         mode=args.pop("session",None)
         source=args.pop("fork_from",None)
         if mode is not None or source is not None:
-            require(name=="act" and args.get("action") in ("math","work","retry") and
+            require(name=="act" and args.get("action") in ("discuss","math","work","retry") and
                     mode in ("native","fresh","temporary","fork"),"Invalid session selection")
             require((mode=="fork")==bool(source),"Use fork_from only with fork")
             if source:
@@ -98,8 +99,10 @@ class Hub:
             with p.db() as db:
                 counts=dict(db.execute("""SELECT state,count(*) FROM events WHERE seq IN
                     (SELECT max(seq) FROM events GROUP BY task) GROUP BY state"""))
-            return dict(meta,counts=counts,models={k:self.cfg.get(k) for k in
-                        ("math","work","math_effort","work_effort")})
+            models={}
+            for role in ("discuss","math","work"):
+                models[role],models[role+"_effort"]=role_settings(self.cfg,role)
+            return dict(meta,counts=counts,models=models)
         return dict(project=project,root=meta["root"],result=call_local(p,name,args))
 
 

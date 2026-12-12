@@ -1,5 +1,6 @@
-"""Install or remove only the gempt_hub global MCP entry and its scoped rule."""
+"""Manage the gempt_hub entry, scoped rule and Gemini discussion skill."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -9,6 +10,9 @@ import sys
 from setup_antigravity import APP, check, read, unique, write
 
 SERVICE="gempt_hub"
+SKILL="gempt-deliberate"
+# Exact normalized 0d8ab2c rule, before independent design discussion was added.
+COORDINATOR_V1="05eda71fc2cc08616968c4bc018b1f797ba0c5f8ea5d4ad9d14b25cb97bf2aa3"
 
 
 def probe(entry):
@@ -28,16 +32,19 @@ def probe(entry):
     tools={t["name"]:t for t in replies[2]["tools"]}
     check({"list_sessions","list_projects","register_project","select_project","project_status","history","act","evidence"}
           <= tools.keys(),"Missing hub tools")
-    check("native" in tools["act"]["inputSchema"]["properties"].get("session",{}).get("enum",[]),
+    props=tools["act"]["inputSchema"]["properties"]
+    check("native" in props.get("session",{}).get("enum",[]),
           "Missing native session option")
+    check("discuss" in props["action"]["enum"],"Missing discuss action")
     check(not replies[3].get("isError") and isinstance(json.loads(replies[3]["content"][0]["text"]),list),
           "Registry unavailable")
-    print(f"Hub stdio OK: {info['version']}, {len(tools)} tools, act.session, list_projects. No model called.")
+    print(f"Hub stdio OK: {info['version']}, {len(tools)} tools, act.session, discuss, list_projects. No model called.")
 
 
 def install(base, remove=False, app=APP):
     config=base/"mcp_config.json"
     rule=base/"rules"/"gempt-hub.md"
+    skill=base/"skills"/SKILL/"SKILL.md"
     local=app/"config.toml"
     entry={"command":sys.executable,"args":[str(app/"hub.py"),"--config",str(local)]}
     old=read(config)
@@ -54,8 +61,17 @@ def install(base, remove=False, app=APP):
     # Recognize complete, unmodified rules from 0.3 and the first 0.4 preview.
     legacy=text.split("<!-- gempt-hub-native-v1 -->",1)[0].rstrip().splitlines()
     preview=text.split("<!-- gempt-hub-coordinator-v1 -->",1)[0].rstrip().splitlines()
-    check(prev_text is None or prev_text in (current,legacy,preview),
+    prev_hash=hashlib.sha256("\n".join(prev_text or []).encode()).hexdigest()
+    check(prev_text is None or prev_text in (current,legacy,preview) or prev_hash==COORDINATOR_V1,
           "Different gempt-hub.md found. No changes.")
+    # Preflight both instruction files before touching the MCP configuration.
+    check(skill.parent.resolve()==base.resolve()/"skills"/SKILL,
+          "Unexpected skills directory link. No changes.")
+    prior_skill=read(skill)
+    skill_template=(app/"skills"/SKILL/"SKILL.md").read_bytes()
+    check(prior_skill is None or prior_skill.decode("utf-8-sig").splitlines()==
+          skill_template.decode("utf-8-sig").splitlines(),
+          "Different gempt-deliberate skill found. No changes.")
     present=SERVICE in servers
     check(not present or servers[SERVICE]==entry,"Conflicting gempt_hub. No changes.")
     if remove:
@@ -73,6 +89,11 @@ def install(base, remove=False, app=APP):
         rule.unlink()
     elif not remove and prev_text!=current:
         write(rule,prior,template)
+    if remove and prior_skill is not None:
+        check(read(skill)==prior_skill,"Skill changed; remove manually")
+        skill.unlink()
+    elif not remove and prior_skill is None:
+        write(skill,None,skill_template)
     print("Removed gempt_hub" if remove else "Installed gempt_hub. Reload IDE and verify.")
 
 
