@@ -3,6 +3,8 @@ const $=q=>document.querySelector(q);
 const key=location.hash.slice(1);
 const esc=x=>String(x??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const paths={
+ lock:"M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3 M12 15v2",
+ unlock:"M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0 M12 15v2",
  home:"M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
  tasks:"M9 5h12M9 12h12M9 19h12M2 5l1 1 2-2M2 12l1 1 2-2M2 19l1 1 2-2",
  queue:"M3 4h18M3 10h12M3 16h7M15 14v7l6-3.5z",
@@ -74,9 +76,10 @@ function note(n,compact=false){
     <p>${esc(compact&&n.body.length>75?n.body.slice(0,75)+"…":n.body)}</p>${compact?"":`<div class="between"><small>${n.task?esc(n.task)+" · #"+n.seq:"本机录入"}</small><div class="actions">${n.active?"":`<button class="primary" data-approve="${n.id}">确认保留</button>`}<button data-delete="${n.id}" class="warn">删除</button></div></div>`}</div>`;
 }
 function home(){
- const s=state,m=s.meta;
- return `<div class="heading"><div class="title"><h1>${esc(m.name)}</h1>${pill(m.access==="work"?"允许执行":"只读项目",m.access==="work"?"pending":"good")}
+ const s=state,m=s.meta,writable=m.access==="work";
+ return `<div class="heading project-head"><div><div class="title"><h1>${esc(m.name)}</h1>${pill(writable?"可写":"只读",writable?"pending":"good")}
    <span class="pill">${icons("branch",13)}${esc(m.branch)}</span>${s.paused?pill("已暂停派发","paused"):""}</div><p>${esc(m.root)}</p></div>
+   <button id="access" class="${writable?"":"primary"}" title="修改此项目的执行权限">${icons(writable?"lock":"unlock",16)}${writable?"恢复只读":"设为可写"}</button></div>
    ${routes()}<div class="grid"><section class="card"><div class="section"><h2>最近任务</h2>${link("tasks","查看全部")}</div><div class="list">${entries(s.tasks.slice(0,6))}</div></section>
    <div>${chart()}<section class="card"><div class="section"><h2>项目记忆</h2>${link("memory","管理")}</div>${s.notes.slice(0,2).map(n=>note(n,true)).join("")||empty("memory","暂无记忆","在这里确认要长期保留的项目经验。")}</section></div></div>`;
 }
@@ -133,6 +136,23 @@ function modal(title,fields,submit,label="保存"){
  };
  dialog.showModal();
 }
+function accessEditor(){
+ const {name,project:id,binding,root,branch,access}=state.meta;
+ const grant=access==="read-only",target=grant?"work":"read-only";
+ const warning=grant
+  ?"允许执行模型在这个项目中修改文件、运行测试和实验。确认后不会自动派单。"
+  :"停止接收新的工程执行任务。正在运行的任务会继续，已经写入的文件会保留。";
+ const waiting=state.queue.filter(item=>!item.stale).length;
+ modal(grant?"将项目设为可写？":"将项目恢复为只读？",`
+  <div class="access-target"><h3>${esc(name)} · ${esc(id)}</h3><p>${esc(root)}</p><p>当前分支 · ${esc(branch)}</p></div>
+  <p>${warning}</p><p class="access-scope">此设置对该项目所有分支持续生效。切换后，请让 Gemini 重新选择项目。</p>
+  ${waiting?`<p class="access-queue">当前有 ${waiting} 项排队任务将失效，需取消后重新入队。</p>`:""}`,()=>{
+   if(project()!==id||state?.meta.project!==id||state.meta.binding!==binding){
+    toast("项目已改变，请刷新后重新确认");return;
+   }
+   change({action:"access",access:target});
+  },grant?"确认设为可写":"确认恢复只读");
+}
 function modelEditor(role){
  const m=state.models;
  const presets=[...new Set([...Object.keys(roles).map(k=>m[k]),...state.tasks.map(t=>t.model)].filter(Boolean))];
@@ -154,8 +174,13 @@ async function change(data){
  locked=true;request++;$("#project").disabled=true;$("#refresh").disabled=true;
  try{
   const result=await call({...data,project:project(),binding:state.meta.binding,task:page==="tasks"?task:""});
-  if(result.meta.project===project()){state=result;render();toast("已更新本机设置")}
- }catch(e){toast(e.message)}finally{locked=false;$("#project").disabled=false;$("#refresh").disabled=false}
+  if(result.meta.project===project()){
+   state=result;render();
+   toast(data.action==="access"?(result.meta.access==="work"?"已设为可写":"已恢复只读")+"，请让 Gemini 重新选择项目":"已更新本机设置");
+  }
+ }catch(e){toast(e.message)}
+ finally{locked=false;$("#project").disabled=false;$("#refresh").disabled=false}
+ if(data.action==="access"&&state?.meta.access!==data.access)await refresh(true);
 }
 async function refresh(force=false){
  if(locked||!project())return;
@@ -212,6 +237,7 @@ document.addEventListener("click",e=>{
  const b=e.target.closest("button");if(!b||!state||locked)return;
  const d=b.dataset;
  if(d.page||d.task){page=d.page||"tasks";task=d.task||null;nav();if(page==="tasks"){refresh(true)}else{render();refresh(true)}return}
+ if(b.id==="access"){accessEditor();return}
  if(d.route)modelEditor(d.route);
  if(b.id==="add")modal("新建项目记忆",`<p>确认的内容可提供给后续模型。请勿保存密钥、账号或个人敏感信息。</p>
  <label for="newkind">记忆类型</label><select id="newkind" name="kind">${options(kinds,"finding")}</select><label for="body">简短说明</label>

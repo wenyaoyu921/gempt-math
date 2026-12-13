@@ -27,6 +27,8 @@ description: GemPT 项目创建、接入、定位与协作验收
 <!-- gempt-console-v1 -->
 ## 项目记忆、排队与用量
 
+- 用户询问或要求变更写权限时，指引用户在本机控制台选择目标项目，进入「项目总览」，点击「设为可写」或「恢复只读」并核对目录。只有用户明确要求打开控制台时才调用 open_console。不能替用户点击、通过工具改权或将开写视作派单授权。用户告知切换完成或之前的 binding 失效后，重新 select_project 并用 project_status 核实目录、分支及权限。旧队列项需要取消并按用户要求重新入队，不自动重发。
+
 - 先用 project_status 核对本项目的权限、派发开关、三种有效模型和今日派发次数。统计仅覆盖本项目。没有 Token 数据时说“未上报”，不要猜测订阅剩余额度。
 - 需要已确认的经验时用 memory(op="search",query="关键词")，仅按需引入，独立构思阶段不要把历史结论当作默认答案。只有用户明确要求长期记住时才用 memory(op="propose",kind,body,task,seq)，引用同项目已完成的一条来源事件。kind 为 constraint、preference、finding 或 lesson。用户在本机控制台确认后才参与注入。不得保存密钥或替用户批准。只核查时仅可用 search。
 - 明确要求排队时用 queue(op="add",task,version,role,note)，必要时加 session="native" 或 "temporary"。新任务 version=0。先核对权限和决定，单个队列项只代表一轮。用 queue(op="list") 检查顺序和状态。用户只要求排队、暂停或恢复时，不能启动模型。

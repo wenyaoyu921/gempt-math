@@ -61,11 +61,16 @@ def api(reg,cfg,args):
         return [reg.public(r) for r in reg.rows() if r["active"]]
     key=args.get("project")
     require(isinstance(key,str) and any(r["id"]==key for r in reg.rows()),"Select a registered project")
-    meta=reg.resolve(key)
-    p=Project(Path(meta["root"]),cfg,home=reg.home)
     task=args.get("task")
     require(task is None or isinstance(task,str),"Invalid task")
-    if action!="snapshot":
+    if action=="access":
+        require(set(args)<={"action","project","binding","access","task"} and
+                args.get("access") in ("read-only","work"), "请选择只读或可写")
+        meta=reg.set_access(key,args["access"],args.get("binding"))
+    else:
+        meta=reg.resolve(key)
+    p=Project(Path(meta["root"]),cfg,home=reg.home)
+    if action not in ("snapshot","access"):
         require(meta["binding"]==args.get("binding"),"项目或分支已变更，请刷新")
         with p.db() as db:
             db.execute("BEGIN IMMEDIATE")

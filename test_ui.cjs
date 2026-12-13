@@ -10,7 +10,7 @@ const document={
 const src=fs.readFileSync(__dirname+"/web/app.js","utf8");
 const test=`
 state={
-  meta:{name:"工作区",root:"C:/lab",access:"read-only",branch:"main"},
+  meta:{project:"demo",binding:"live",name:"工作区",root:"C:/lab",access:"read-only",branch:"main"},
   models:{math:"new-reason",work:"work-v2",discuss:"idea-v1"},overrides:["math"],
   tasks:[{task:"example",title:"<script>oops</script>",state:"discussion",at:"2026-01-01 01:00:00",turns:1}],
   notes:[{id:1,body:"<script>oops</script>",at:"2026-01-01",kind:"constraint",active:0}],
@@ -26,10 +26,22 @@ for(const [key,part] of Object.entries({home:"工作区",tasks:"执行证据",us
   assert.ok(view.includes(part),key);
   assert.ok(!view.includes("<script>"),key);
 }
+page="home";render();
+assert.ok($("#content").innerHTML.includes("设为可写"));
+state.meta.root="C:/研究/<script>bad</script>";
+accessEditor();
+assert.ok($("#edit").innerHTML.includes("确认设为可写"));
+assert.ok($("#edit").innerHTML.includes("1 项排队任务将失效"));
+assert.ok($("#edit").innerHTML.includes("C:/研究/&lt;script&gt;"));
+assert.ok(!$("#edit").innerHTML.includes("<script>"));
+state.meta.access="work";render();
+assert.ok($("#content").innerHTML.includes("恢复只读"));
+accessEditor();
+assert.ok($("#edit").innerHTML.includes("确认恢复只读"));
 modelEditor("math");
 assert.ok($("#edit").innerHTML.includes("恢复跟随配置"));
 state.tasks=[];state.notes=[];state.queue=[];state.timeline=[];state.usage.trend=[];
 for(const key of Object.keys(pages)){page=key;render();assert.ok($("#content").innerHTML.length>50)}
 `;
 vm.runInNewContext(src.split("nav();start();setInterval")[0]+test,{document,location:{hash:"#example"},assert});
-console.log("All six renderers, model editor, empty states and escaping OK.");
+console.log("All six renderers, access and model editors, empty states and escaping OK.");

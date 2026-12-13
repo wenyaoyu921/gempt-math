@@ -159,6 +159,30 @@ class Registry:
             require(count==1,"Registration changed")
         return self.public(dict(row,active=True))
 
+    @staticmethod
+    def _write_access(db, project, action):
+        require(action in ("work","read-only"),"Unknown project access")
+        db.execute("UPDATE projects SET writable=?, nonce=? WHERE id=?",
+                   (int(action=="work"),secrets.token_hex(16),project))
+
+    def set_access(self, project, access, binding):
+        """Apply a console decision to exactly the registration and branch shown."""
+        require(isinstance(binding,str) and binding, "请先刷新项目")
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            def current():
+                row=db.execute("SELECT * FROM projects WHERE id=?", (project,)).fetchone()
+                require(row, "项目已移除，请刷新")
+                return self._resolved(row)
+            before=current()
+            require(binding==before["binding"], "项目、分支或权限已改变，请刷新后重新确认")
+            if access==before["access"]:
+                return before
+            self._write_access(db,project,access)
+            after=current()
+            require(after["branch"]==before["branch"],"分支已切换，请刷新后重新确认")
+            return after
+
     def change(self, project, action):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -168,12 +192,13 @@ class Registry:
                 db.execute("DELETE FROM projects WHERE id=?",(project,))
             else:
                 self.checked(row)
-                db.execute("UPDATE projects SET writable=?, nonce=? WHERE id=?",
-                           (int(action=="work"),secrets.token_hex(16),project))
+                self._write_access(db,project,action)
         return dict(project=project,action=action)
 
     def resolve(self, query):
-        row = self.find(query)
+        return self._resolved(self.find(query))
+
+    def _resolved(self, row):
         require(row["active"],"Staged only. Call register_project first.")
         root = self.checked(row)
         branch = git(root,"symbolic-ref","--short","HEAD") or git(root,"rev-parse","--verify","HEAD")

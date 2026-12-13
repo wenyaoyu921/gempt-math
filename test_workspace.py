@@ -150,13 +150,88 @@ class Controls(unittest.TestCase):
             self.queue("run",id=ident)
         self.assertEqual(self.queue()["items"][0]["id"],ident)
 
+    def test_access_from_console_persists_and_controls_dispatch(self):
+        beta=self.select("beta")
+        self.ui("add",kind="lesson",body="Keep this")
+        before=self.ui()
+        closed=self.ui("access",access="read-only")
+        self.assertEqual(closed["meta"]["access"],"read-only")
+        self.assertEqual(closed["notes"],before["notes"])
+        self.assertEqual(self.select("beta"),beta)
+        with self.assertRaisesRegex(ValueError,"stale"):
+            self.hub.dispatch("history",self.sel)
+        self.sel=self.select("alpha")
+        self.assertEqual(self.sel["binding"],closed["meta"]["binding"])
+        self.assertEqual(Registry(self.reg.home).resolve("alpha"),closed["meta"])
+        with self.assertRaisesRegex(ValueError,"Read-only"):
+            self.hub.dispatch("act",dict(self.sel,action="work",task="code",note="test",version=0))
+        opened=self.ui("access",access="work")
+        self.assertEqual(opened["meta"]["access"],"work")
+        self.assertNotEqual(opened["meta"]["binding"],before["meta"]["binding"])
+        self.assertEqual(self.select("beta"),beta)
+        self.assertEqual(self.hub.dispatch("project_status",dict(project="alpha"))["access"],"work")
+        self.assertFalse(self.calls)
+        self.sel=self.select("alpha")
+        self.hub.dispatch("act",dict(self.sel,action="work",task="code",note="test",version=0))
+        self.assertEqual(self.wait("code")["state"],"review")
+        self.assertEqual(len(self.calls),1)
+
+    def test_access_rejects_invalid_stale_swapped_or_inactive(self):
+        before=self.reg.resolve("alpha")
+        for edits in [dict(access="remove"),dict(access=True),dict(access="read-only",project="beta"),
+                      dict(access="read-only",binding=None),dict(access="read-only",root=str(self.root))]:
+            with self.assertRaises(ValueError):
+                self.ui("access",**edits)
+        self.assertEqual(self.ui("access",access="work")["meta"],before)
+        self.assertEqual(self.reg.resolve("beta")["access"],"read-only")
+        self.assertEqual(self.reg.resolve("alpha"),before)
+        with self.assertRaises(ValueError):
+            self.hub.dispatch("access",dict(self.sel,access="read-only"))
+        with self.assertRaises(ValueError):
+            self.hub.dispatch("register_project",dict(project="beta",access="work"))
+        self.ui("access",access="read-only")
+        with self.assertRaisesRegex(ValueError,"重新确认"):
+            self.ui("access",access="work")
+        self.assertEqual(self.reg.resolve("alpha")["access"],"read-only")
+        self.reg.change("alpha","remove")
+        self.reg.add("alpha","alpha",self.root,stage=True)
+        with self.assertRaisesRegex(ValueError,"Staged"):
+            self.ui("access",access="work")
+        self.assertFalse(self.reg.find("alpha")["writable"])
+
+    def test_access_branch_switch_rolls_back(self):
+        before=self.reg.resolve("alpha")
+        with patch("projects.git",side_effect=[str(self.root),before["branch"],str(self.root),"moved"]):
+            with self.assertRaisesRegex(ValueError,"分支已切换"):
+                self.ui("access",access="read-only")
+        self.assertEqual(self.reg.resolve("alpha"),before)
+        subprocess.run(["git","-C",str(self.root),"symbolic-ref","HEAD","refs/heads/other-branch"],check=True)
+        with self.assertRaisesRegex(ValueError,"重新确认"):
+            self.ui("access",access="read-only")
+        self.assertEqual(self.reg.resolve("alpha")["access"],"work")
+
+    def test_access_two_windows_only_one_change_commits(self):
+        from concurrent.futures import ThreadPoolExecutor
+        barrier=threading.Barrier(2)
+        def change():
+            barrier.wait(timeout=5)
+            try:
+                return self.ui("access",access="read-only")["meta"]["access"]
+            except ValueError as exc:
+                self.assertIn("重新确认",str(exc))
+                return "stale"
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=[pool.submit(change) for _ in range(2)]
+            self.assertCountEqual([r.result(timeout=20) for r in results],["read-only","stale"])
+        self.assertEqual(self.reg.resolve("alpha")["access"],"read-only")
+
     def test_queue_rechecks_role_and_binding(self):
         self.p.act("a",0,"discuss","ask",False)
         with self.assertRaises(ValueError):
             self.add("a","work",2)
         ident=self.add("code","work")
         old=self.sel
-        self.reg.change("alpha","read-only")
+        self.ui("access",access="read-only")
         self.sel=self.select("alpha")
         self.assertTrue(self.queue()["items"][0]["stale"])
         with self.assertRaises(ValueError):
@@ -240,6 +315,14 @@ class Controls(unittest.TestCase):
                 status,data=request(payload=dict(self.sel,action="snapshot"))
                 self.assertEqual(status,200)
                 self.assertEqual(json.loads(data)["meta"]["project"],"alpha")
+                change=dict(self.sel,action="access",access="read-only")
+                self.assertEqual(request(payload=change,Origin="http://other.local")[0],403)
+                self.assertEqual(request(payload=change,**{"X-GemPT":"bad"})[0],403)
+                self.assertEqual(self.reg.resolve("alpha")["access"],"work")
+                status,data=request(payload=change)
+                self.assertEqual(status,200)
+                self.assertEqual(json.loads(data)["meta"]["access"],"read-only")
+                self.assertEqual(request(payload=dict(change,access="work"))[0],400)
                 self.assertFalse(self.calls)
             finally:
                 server.shutdown()
