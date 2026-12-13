@@ -4,6 +4,20 @@ GemPT 是一个本地 MCP 服务。Gemini 理解需求、独立构思、提出�
 
 Gemini 不直接运行命令、编辑代码、调整配置或代做实验。若 GPT 受阻，Gemini 汇报原因和缺少的证据。安装、升级和权限变更由用户或其明确授权的本机 Codex 处理。Hub 对项目派单实施权限检查，IDE 自带工具的权限仍由宿主管理。
 
+## 0.6.1 · Windows 快速打开控制台
+
+首次升级前等派发任务结束，关闭旧控制台的终端。按 Win + R，输入工具目录内 GemPT-Update.cmd 的完整路径并回车。更新成功后重载 Antigravity 窗口。升级会给当前 Windows 用户安装两个快捷方式，并在全局 gempt_hub 新增第 12 个工具 open_console。
+
+| 入口 | 用法 |
+| --- | --- |
+| Antigravity | 对 Gemini 说「打开 GemPT 控制台」。仅请求在本机默认浏览器打开，无需选择项目或调用 GPT。 |
+| 开始菜单 | 按 Win，搜索 GemPT，打开「GemPT 控制台」。 |
+| 桌面 | 双击绿色立方体图标「GemPT 控制台」。 |
+
+同一 Windows 登录会话、同一安装目录的多次启动共用一个本机服务，浏览器可能新增标签页。访问地址和密钥不会写入快捷方式或回传给 Gemini。关闭网页后控制台仍在后台运行。点右上角「退出控制台」可停止服务，不会停止 Hub 或模型任务。下次升级前先退出旧控制台。
+
+快捷方式只属于当前用户，不需要管理员权限，不注册开机启动。安装会保留同名的非托管快捷方式。若系统限制快捷方式创建，仍可从 Antigravity 打开或运行 GemPT-Console.cmd。在工具仓库执行 `python desktop.py install` 可单独修复快捷方式，`python desktop.py remove` 可移除本安装创建的两个快捷方式。再次运行安装器会重新创建。非 Windows 环境沿用 `python console.py`。
+
 ## 0.6 预览版 · 对话接入
 
 **[更新、对话示例与集中验收](P1_3.md)** · 已安装 0.5 时双击 GemPT-Update.cmd，成功后重载 Antigravity。用自然语言扫描候选，批量接入已有 Git 仓库，或新建本地项目。Hub 新增第 11 个工具 onboard_projects。每批在本机核对一次，默认只读。日常接入无需打开网页或终端。

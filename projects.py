@@ -22,7 +22,8 @@ def require(ok, hint):
 def git(root, *args):
     env = {k:v for k,v in os.environ.items() if not k.upper().startswith("GIT_")}
     proc = subprocess.run(["git", "-C", str(root), *args], env=env, timeout=8,
-                          stdin=subprocess.DEVNULL, capture_output=True)
+                          stdin=subprocess.DEVNULL, capture_output=True,
+                          creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
     return proc.stdout.decode("utf8").rstrip("\r\n") if proc.returncode == 0 else ""
 
 

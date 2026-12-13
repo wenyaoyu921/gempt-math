@@ -158,7 +158,7 @@ async function change(data){
  }catch(e){toast(e.message)}finally{locked=false;$("#project").disabled=false;$("#refresh").disabled=false}
 }
 async function refresh(force=false){
- if(!project()||locked)return;
+ if(locked||!project())return;
  if(!force&&($("#edit").open||document.hidden||$("#filter")?.value||$("#kind")?.value||$("details[open]")))return;
  const tick=++request;
  try{
@@ -195,6 +195,17 @@ async function start(){
 $("#project").onchange=()=>{request++;state=null;task=null;$("#content").innerHTML="<p>读取中…</p>";$("#pause").disabled=true;nav();refresh(true)};
 $("#refresh").innerHTML=icons("refresh",15)+" 刷新";
 $("#refresh").onclick=start;
+$("#exit").onclick=()=>{
+ if(locked)return;
+ modal("退出本机控制台","<p>所有已打开的控制台页面将断开。Gemini 仍可使用 Hub，正在执行的项目任务会继续运行。</p>",async()=>{
+  if(locked)return;
+  locked=true;request++;
+  try{
+   await call({action:"exit_console"});
+   document.body.innerHTML=empty("home","控制台已退出","可以关闭此标签页。双击桌面快捷方式或在开始菜单搜索 GemPT 可再次打开。");
+  }catch(e){locked=false;toast(e.message)}
+ },"确认退出");
+};
 $("#pause").onclick=()=>modal(state.paused?"恢复派发":"暂停派发","<p>此设置作用于当前项目。运行中的轮次会继续完成。恢复后不会自动调用模型。</p>",()=>change({action:"dispatch_pause",paused:!state.paused}),"确认");
 document.addEventListener("input",e=>{if(["filter","kind"].includes(e.target.id))filter()});
 document.addEventListener("click",e=>{

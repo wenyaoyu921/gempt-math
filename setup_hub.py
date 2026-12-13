@@ -30,7 +30,7 @@ def probe(entry):
     info=replies[1]["serverInfo"]
     check(info["name"]==SERVICE,"Wrong MCP server")
     tools={t["name"]:t for t in replies[2]["tools"]}
-    check({"onboard_projects","memory","queue","list_sessions","list_projects","register_project","select_project","project_status","history","act","evidence"}
+    check({"open_console","onboard_projects","memory","queue","list_sessions","list_projects","register_project","select_project","project_status","history","act","evidence"}
           <= tools.keys(),"Missing hub tools")
     check(set(tools["onboard_projects"]["inputSchema"]["properties"]["op"]["enum"])==
           {"scan","link","create","init"},"Incomplete project onboarding")
@@ -67,6 +67,7 @@ def install(base, remove=False, app=APP):
     # Versions before 0.6 used a CLI-only second rule. Match complete shipped texts, never prefixes.
     prior_versions = {
         COORDINATOR_V1,
+        "6f4855d9d623614292fb40d345e7a4386413341eb7e624caee0f16e5c06c6bd8",  # 0.6.0
         "ce8452c287fe8dff3d690aa2d19617f6aabae423e8cd4fea661f2af7a1679be1",
         "f99d132fdacdf9abfb8e55506868c0d65f275d3980ea892beadfdf871dbb7673",
         "c6814143661ee47b9e5be8c2d440b6094699c8e8f3bfbe55c75dc06f20c6f20d",

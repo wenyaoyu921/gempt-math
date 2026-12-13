@@ -81,6 +81,12 @@ def prepare(project,install):
             with cfg.open("xb") as f:
                 f.write(source.read_bytes())
         install_hub(Path.home()/".gemini"/"config")
+        if sys.platform == "win32":
+            import desktop
+            try:
+                desktop.shortcuts()
+            except (OSError, ValueError, subprocess.SubprocessError, KeyError) as exc:
+                print(f"Shortcut warning: {exc} Use GemPT-Console.cmd or python desktop.py install.")
     else:
         probe({"command":sys.executable,"args":[str(APP/"hub.py"),"--config",str(source)]})
 
@@ -106,8 +112,12 @@ def main():
     prepare(args.project,args.install)
     print("Checks passed. No model called. IDE and real turns still require verification.",flush=True)
     if args.open:
-        import console
-        console.main()
+        if sys.platform == "win32":
+            import desktop
+            desktop.open_console()
+        else:
+            import console
+            console.main()
     return 0
 
 

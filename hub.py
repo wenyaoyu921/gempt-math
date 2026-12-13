@@ -26,6 +26,8 @@ def routed_tool(original):
 class Hub:
     server_name="gempt_hub"
     tools=[
+        tool("open_console","Only when explicitly asked to open the local GemPT console on Windows. "
+             "Requests the default browser. No model turn, link or access token. Never retry automatically.",{},[]),
         tool("list_projects","List registered projects and staged IDs. Do not infer authorization from names.",{},[]),
         tool("onboard_projects","Explicit user requests only. Local confirmation dialog, default read-only. "
              "scan: parent absolute directory only, list immediate project candidates. "
@@ -73,6 +75,9 @@ class Hub:
                 set(schema["required"]) <= set(params) <= set(schema["properties"]),
                 "Invalid parameters. Use list_projects and select_project.")
         reg=self.registry
+        if name=="open_console":
+            from desktop import open_console
+            return open_console()
         if name=="list_projects":
             return [reg.public(row) for row in reg.rows()]
         if name=="onboard_projects":

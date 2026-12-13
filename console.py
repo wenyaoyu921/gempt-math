@@ -5,6 +5,10 @@ import json
 import secrets
 import sqlite3
 import webbrowser
+import sys
+import os
+
+import desktop
 
 from evidence import redact
 from gempt import Project, load_config, require
@@ -12,7 +16,7 @@ from projects import Registry
 import workspace as ws
 
 APP=Path(__file__).resolve().parent
-ASSETS={"/":("index.html","text/html"),"/app.js":("app.js","text/javascript"),"/style.css":("style.css","text/css")}
+ASSETS={"/gempt.ico":("gempt.ico","image/x-icon"),"/":("index.html","text/html"),"/app.js":("app.js","text/javascript"),"/style.css":("style.css","text/css")}
 
 
 def snapshot(p,meta,task):
@@ -87,7 +91,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def respond(self,status,raw,kind="text/plain"):
         self.send_response(status)
-        self.send_header("Content-Type",kind+"; charset=utf-8")
+        self.send_header("Content-Type",kind if kind.startswith("image/") else kind+"; charset=utf-8")
         self.send_header("Cache-Control","no-store")
         self.send_header("Content-Length",str(len(raw)))
         self.send_header("Referrer-Policy","no-referrer")
@@ -111,7 +115,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             size=int(self.headers.get("Content-Length",0))
             require(0<size<=16000,"Invalid request size")
-            data=api(self.server.reg,self.server.cfg,json.loads(self.rfile.read(size)))
+            args=json.loads(self.rfile.read(size))
+            if args=={"action":"exit_console"}:
+                # ThreadingHTTPServer runs each request outside the serving thread.
+                self.respond(200,b'{"stopped":true}',"application/json")
+                self.server.shutdown()
+                return
+            data=api(self.server.reg,self.server.cfg,args)
             self.respond(200,json.dumps(data,ensure_ascii=False).encode(),"application/json")
         except (ValueError,TypeError,KeyError,sqlite3.Error,OSError) as exc:
             self.respond(400,redact(str(exc),220).encode())
@@ -125,20 +135,47 @@ def server(reg,cfg):
     return srv
 
 
-def main():
+def show(url):
+    if sys.platform=="win32":
+        os.startfile(url)
+    else:
+        webbrowser.open(url)
+
+
+def main(background=False):
     cfg=APP/"config.toml"
     if not cfg.is_file():
-        raise SystemExit("Run GemPT-Setup.cmd first.")
-    with server(Registry(),load_config(cfg)) as srv:
-        url="http://"+srv.local+"/#"+srv.key
-        print("GemPT / private local URL. Do not share. Ctrl+C to exit.",flush=True)
-        print(url,flush=True)
-        webbrowser.open(url)
-        try:
-            srv.serve_forever()
-        except KeyboardInterrupt:
-            pass
+        raise ValueError("Run GemPT-Setup.cmd first.")
+    with desktop.instance() as pending:
+        if pending is None:
+            return
+        with server(Registry(),load_config(cfg)) as srv:
+            url="http://"+srv.local+"/#"+srv.key
+            if not background:
+                print("GemPT / private local URL. Do not share. Ctrl+C to exit.",flush=True)
+                print(url,flush=True)
+
+            def reopen():
+                if pending():
+                    show(url)
+
+            srv.service_actions=reopen
+            show(url)
+            try:
+                srv.serve_forever(poll_interval=0.25)
+            except KeyboardInterrupt:
+                pass
 
 
 if __name__=="__main__":
-    main()
+    background="--desktop" in sys.argv
+    try:
+        main(background)
+    except Exception as exc:
+        if background and sys.platform=="win32":
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None,
+                "控制台未能打开。请运行 GemPT-Console.cmd 检查配置及默认浏览器。",
+                "GemPT",0x10010)
+            sys.exit(1)
+        raise SystemExit(str(exc)) from None
