@@ -101,7 +101,7 @@ for line in sys.stdin:
         usage(tid,70)
         usage(tid,70)
         usage("foreign",2000)
-        item("agentMessage",phase="final_answer",text="answer")
+        item("agentMessage",phase="final_answer",text="L"*50000 if mode=="long" else "answer")
         item("agentMessage",turn="other",text="wrong answer")
         send(method="turn/completed",params=dict(threadId=ident,turn=dict(id=tid,status="completed")))
         continue
@@ -160,6 +160,24 @@ class NativeTest(unittest.TestCase):
         row=self.act(action,task,**kw)
         self.assertEqual(row["note"],"answer")
         return self.p.evidence(task,row["seq"])
+
+    def test_long_native_report_hub_and_console(self):
+        with patch.dict(os.environ,GEMPT_TEST_MODE="long"):
+            row=self.act("math",session="native")
+        self.assertEqual(row["state"],"discussion")
+        self.assertTrue(row["preview"])
+        seq=row["seq"]
+        last=self.call("history",task="test",report_seq=seq,offset=49000)["result"]
+        self.assertEqual(last["text"],"L"*1000)
+        self.assertIsNone(last["next_offset"])
+        args=dict(project="demo",task="test",binding=self.reg.resolve("demo")["binding"])
+        snap=console.api(self.reg,self.cfg,dict(args,action="snapshot"))
+        self.assertTrue(snap["timeline"][0]["audit"]["paged"])
+        args.update(action="report",report_seq=seq)
+        self.assertEqual(console.api(self.reg,self.cfg,args)["text"],"L"*50000)
+        for bad in (dict(binding="stale"),dict(task="wrong"),dict(report_seq=seq-1)):
+            with self.assertRaises(ValueError):
+                console.api(self.reg,self.cfg,dict(args,**bad))
 
     def test_utf8_mock_round_trip(self):
         prompt="核查矩阵的谱半径 ρ，保留符号 🧮"
@@ -298,6 +316,10 @@ class NativeTest(unittest.TestCase):
         def check(**params):
             return console.api(self.reg,self.cfg,dict(args,**params))
         self.assertTrue(check()["ok"])
+        self.assertEqual([c["folder"] for c in check(folders=["src","src/test"])["checks"]],
+                         [".","src","src/test"])
+        with self.assertRaises(ValueError):
+            check(folders=["src/../outside"])
         with patch.dict(os.environ,GEMPT_TEST_MODE="helper"):
             result=check()
             self.assertEqual(result["stage"],"process")

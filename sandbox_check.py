@@ -84,20 +84,78 @@ def ping_command(token):
     return ["/bin/echo",token]
 
 
-PROBE = """import sys
+def folders(value):
+    if not isinstance(value,list) or len(value)>6:
+        raise ValueError("最多输入 6 个项目内的子目录")
+    selected=["."]
+    for raw in value:
+        if not isinstance(raw,str) or not 1<=len(raw)<=200 or not raw.isprintable():
+            raise ValueError("请输入有效的相对目录")
+        path=raw.replace(chr(92),"/")
+        for part in path.split("/"):
+            if (not part or part.startswith(".") or part.endswith((" ",".")) or
+                    any(c in part for c in ':*?<>|"~') or
+                    re.fullmatch(r"(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])",
+                                 part.split(".")[0].rstrip(),re.I)):
+                raise ValueError("仅允许项目内的普通相对目录，不能包含隐藏目录、保留名或上级路径")
+        if path not in selected:
+            selected.append(path)
+    return selected
+
+
+PROBE = """import sys, stat
 from pathlib import Path
-token=sys.argv[1]
-p=Path("gempt-probe-"+token+".tmp")
-with p.open("xb") as f:
-    f.write(token.encode("ascii"))
-if p.is_symlink() or p.read_bytes()!=token.encode("ascii"):
-    raise ValueError("probe mismatch")
-p.unlink()
+root,folder,token=sys.argv[1:]
+stage="path"
+try:
+    base=Path.cwd().resolve(strict=True)
+    if base!=Path(root).resolve(strict=True):
+        raise ValueError()
+    target=base
+    for part in Path(folder).parts:
+        target=target/part
+        info=target.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode) or
+                getattr(info,"st_file_attributes",0)&stat.FILE_ATTRIBUTE_REPARSE_POINT or
+                not target.resolve(strict=True).is_relative_to(base)):
+            raise ValueError()
+        try:
+            (target/".git").lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError()
+    p=target/("gempt-probe-"+token+".tmp")
+    stage="create"
+    f=p.open("xb")
+    try:
+        stage="verify"
+        with f:
+            f.write(token.encode("ascii"))
+        if p.is_symlink() or p.read_bytes()!=token.encode("ascii"):
+            raise ValueError()
+    finally:
+        try:
+            p.unlink()
+        except OSError:
+            stage="cleanup"
+            raise
+    d=p.with_suffix(".tmp-dir")
+    stage="mkdir"
+    d.mkdir()
+    stage="cleanup"
+    d.rmdir()
+except (ValueError,OSError) as exc:
+    code=getattr(exc,"winerror",None) or getattr(exc,"errno",0)
+    print("GEMPT:"+stage+":"+str(code))
+    sys.exit(1)
 print(token)
 """
 
 
-def probe(client,write=False):
+def probe(client,write=False,folder="."):
+    if write and folder!=".":
+        folder=folders([folder])[1]
     token=secrets.token_hex(16)
     stage="file" if write else "process"
     before=logs()
@@ -105,17 +163,25 @@ def probe(client,write=False):
         exe=Path(sys.executable)
         if exe.name.lower()=="pythonw.exe":
             exe=exe.with_name("python.exe")
-        command=[str(exe),"-I","-S","-B","-c",PROBE,token] if write else ping_command(token)
+        command=[str(exe),"-I","-S","-B","-c",PROBE,str(client.root),folder,token] if write else ping_command(token)
         result=client.request("command/exec",dict(command=command,cwd=str(client.root),
                               sandboxPolicy=policy("work"),timeoutMs=20000))
         if result.get("exitCode")!=0 or result.get("stdout","").strip()!=token:
+            marker=re.fullmatch(r"GEMPT:(path|create|verify|mkdir|cleanup):(\d{1,5})",
+                                result.get("stdout","").strip())
+            if write and marker:
+                label={"path":"目录不存在、不可访问或不允许检查","create":"创建文件",
+                       "verify":"读写核对","mkdir":"创建子目录","cleanup":"清理临时项"}[marker[1]]
+                if marker[2]!="0":
+                    label+=" ("+marker[2]+")"
+                return dict(ok=False,stage=stage,hints=[label])
             return failure(stage,str(result.get("stderr",""))+"\n"+str(result.get("stdout","")),before)
         return dict(ok=True,stage=stage,hints=[])
     except (ValueError, OSError, KeyError, subprocess.SubprocessError) as exc:
         return failure(stage,exc,before)
 
 
-def diagnose(root,validate):
+def diagnose(root,validate,selected=(".",)):
     import native
     before=logs()
     try:
@@ -124,8 +190,13 @@ def diagnose(root,validate):
             result=probe(client)
             if not result["ok"]:
                 return result
-            validate()
-            return probe(client,write=True)
+            checks=[]
+            for folder in selected:
+                validate()
+                item=probe(client,write=True,folder=folder)
+                checks.append(dict(folder=folder,ok=item["ok"],hints=item["hints"]))
+            reasons=list(dict.fromkeys(h for item in checks for h in item["hints"]))
+            return dict(ok=all(c["ok"] for c in checks),stage="file",hints=reasons[:6],checks=checks)
     except (OSError,subprocess.SubprocessError,ValueError) as exc:
         return failure("connect",exc,before)
 

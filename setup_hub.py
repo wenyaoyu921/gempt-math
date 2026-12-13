@@ -34,6 +34,8 @@ def probe(entry):
           <= tools.keys(),"Missing hub tools")
     check(set(tools["onboard_projects"]["inputSchema"]["properties"]["op"]["enum"])==
           {"scan","link","create","init"},"Incomplete project onboarding")
+    check({"report_seq","offset","limit"}<=tools["history"]["inputSchema"]["properties"].keys(),
+          "Missing report paging")
     props=tools["act"]["inputSchema"]["properties"]
     check("native" in props.get("session",{}).get("enum",[]),
           "Missing native session option")
@@ -67,6 +69,7 @@ def install(base, remove=False, app=APP):
     # Versions before 0.6 used a CLI-only second rule. Match complete shipped texts, never prefixes.
     prior_versions = {
         COORDINATOR_V1,
+        "63ccd0e4dbb949379f8c642d649169c206a9a4b98f19082e4b71539a817fd0e4",  # 0.6.3
         "b7a27b39eeb0d2cab1a40ac69893837d199f2d03d1e38293ec43519ce5a6534d",  # 0.6.2
         "17b55c92b53d9e850d159a94dadeeab9cd336ff6cac10e741e3b2704f0839c66",  # 0.6.1
         "6f4855d9d623614292fb40d345e7a4386413341eb7e624caee0f16e5c06c6bd8",  # 0.6.0

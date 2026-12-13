@@ -94,7 +94,8 @@ function event(e){
       ...(a.files||[]).map(f=>f.path+"  SHA-256 "+(f.sha256||"未记录"))].filter(Boolean);
     audit=`<p>${esc(details.join(" · "))}</p>${lines.length?`<details><summary>执行证据与会话</summary>${esc("\n"+lines.join("\n"))}</details>`:""}`;
   }
-  return `<div class="event"><div class="tags"><b>#${e.seq} ${esc(verbs[e.action]||e.action)}</b>${badge(e.state)}<small>${esc(e.model)} · ${esc(when(e.at))}</small></div><p>${esc(e.note)}</p>${audit}</div>`;
+  return `<div class="event"><div class="tags"><b>#${e.seq} ${esc(verbs[e.action]||e.action)}</b>${badge(e.state)}<small>${esc(e.model)} · ${esc(when(e.at))}</small></div><p>${esc(e.note)}</p>${audit}
+    ${a?.paged?`<button class="link" data-report="${e.seq}">查看完整报告 · ${num(a.report_chars)} 字符</button>`:""}</div>`;
 }
 function render(){
  const s=state,u=s.usage;
@@ -136,21 +137,39 @@ function modal(title,fields,submit,label="保存"){
  };
  dialog.showModal();
 }
+async function readReport(seq){
+ const {project:id,binding}=state.meta,selected=state.task;
+ try{
+  const result=await call({action:"report",project:id,binding,task:selected,report_seq:seq});
+  const dialog=$("#edit");
+  if(dialog.open||project()!==id||state?.meta.binding!==binding||state.task!==selected||page!=="tasks")return;
+  dialog.innerHTML=`<h2>报告 #${seq} · ${num(result.chars)} 字符</h2><pre id="full-report"></pre>
+    <div class="actions"><button id="dismiss" class="primary">关闭</button></div>`;
+  $("#full-report").textContent=result.text;
+  $("#dismiss").onclick=()=>dialog.close();
+  dialog.showModal();
+ }catch(e){toast(e.message)}
+}
 function checkSandbox(){
  const {project:id,binding,name,root}=state.meta;
  modal("检查写入沙箱",`<div class="access-target"><h3>${esc(name)}</h3><p>${esc(root)}</p></div>
-  <p>通过 Codex 原生服务启动一条测试命令，再用 Python 在项目根目录新建、核对并删除一个随机临时文件。不会启动模型、修改已有文件或推进任务。</p>`,async()=>{
+  <p>检查根目录和下方指定目录。每处会创建、核对并清理随机临时文件和空文件夹。不会调用模型、修改已有文件或推进任务。</p>
+  <label>可选子目录 · 每行一个，最多 6 个<textarea name="folders" rows="4" placeholder="src&#10;src/tests"></textarea></label>
+  <small>只填项目内已有的相对路径。留空仅检查根目录。</small>`,async data=>{
+   const folders=data.folders.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
    if(locked||project()!==id||state?.meta.binding!==binding)return;
    locked=true;request++;
    const controls=["#project","#refresh","#pause","#exit","#sandbox","#access"].map($);
    controls.forEach(c=>c.disabled=true);
    $("#sandbox").textContent="检查中…";
    try{
-    const result=await call({action:"sandbox_check",project:id,binding});
+    const result=await call({action:"sandbox_check",project:id,binding,folders});
     const stage={connect:"连接原生服务",process:"启动沙箱命令",file:"Python 文件读写与清理"}[result.stage];
-    const message=result.ok?"测试命令和临时文件读写、清理均成功。未调用模型。":
+    const message=result.ok?"所列目录的文件读写、创建文件夹和清理均成功。未调用模型。":
      "未通过 · "+stage+"。请先暂停派单。"+(result.stage==="file"?"命令已启动，请核查 Python 和项目目录访问权限。":"");
-    const details=result.hints.length?`<p class="access-queue">错误线索 · ${esc(result.hints.join("、"))}</p>`:"";
+    const details=result.checks?.length?result.checks.map(row=>
+     `<p class="probe-row"><b>${esc(row.folder==="."?"根目录":row.folder)}</b> · ${row.ok?"通过":"未通过 · "+esc(row.hints.join("、")||"未取得具体错误码")}</p>`
+    ).join(""):result.hints.length?`<p class="access-queue">错误线索 · ${esc(result.hints.join("、"))}</p>`:"";
     const dialog=$("#edit");
     dialog.innerHTML=`<h2>${result.ok?"写入自检通过":"写入自检未通过"}</h2><h3>${esc(name)}</h3><p>${esc(message)}</p>${details}
       <div class="actions"><button id="dismiss" class="primary">关闭</button></div>`;
@@ -261,6 +280,7 @@ document.addEventListener("click",e=>{
  const b=e.target.closest("button");if(!b||!state||locked)return;
  const d=b.dataset;
  if(d.page||d.task){page=d.page||"tasks";task=d.task||null;nav();if(page==="tasks"){refresh(true)}else{render();refresh(true)}return}
+ if(d.report){readReport(Number(d.report));return}
  if(b.id==="sandbox"){checkSandbox();return}
  if(b.id==="access"){accessEditor();return}
  if(d.route)modelEditor(d.route);

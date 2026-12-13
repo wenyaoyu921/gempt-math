@@ -66,7 +66,7 @@ class Client:
         self.timer.daemon=True
         self.timer.start()
         try:
-            self.request("initialize",dict(clientInfo=dict(name="gempt",version="0.6.3"),capabilities={}))
+            self.request("initialize",dict(clientInfo=dict(name="gempt",version="0.6.4"),capabilities={}))
             self.send(dict(method="initialized",params={}))
             return self
         except BaseException:
@@ -236,8 +236,8 @@ class Client:
                     end=data["turn"]
                     require(end.get("status")=="completed", "Codex turn did not complete: "+
                             evidence.redact((end.get("error") or {}).get("message"),300))
-                    require(final.strip() and len(final)<=16000,"Missing or oversized final answer")
                     lines.append(b'{"type":"turn.completed"}')
+                    require(final.strip(),"Empty native final answer. Check the thread and turn IDs.")
                     return final.strip()
                 if method!="item/completed" or data.get("turnId")!=turn:
                     continue

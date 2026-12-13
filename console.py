@@ -47,7 +47,7 @@ def snapshot(p,meta,task):
                 item["note"]=redact(item["note"],16000)
                 if audit:
                     item["audit"]={k:audit.get(k) for k in (
-                        "role","effort","duration_ms","usage","usage_source","exit_code","turn_completed",
+                        "report_chars","paged","role","effort","duration_ms","usage","usage_source","exit_code","turn_completed",
                         "session_op","thread_id","turn_id","memory_ids","sandbox","estimated_usd","branch")}
                     item["audit"]["commands"]=[{k:c.get(k) for k in ("command","exit_code","status","later_patch")}
                                                for c in audit.get("commands",[])]
@@ -73,8 +73,13 @@ def api(reg,cfg,args):
     else:
         meta=reg.resolve(key)
     p=Project(Path(meta["root"]),cfg,home=reg.home)
+    if action=="report":
+        require(meta["binding"]==args.get("binding"),"项目或分支已变更，请刷新")
+        text=p.report_text(task,args.get("report_seq"))
+        return dict(text=redact(text,len(text)),chars=len(text))
     if action=="sandbox_check":
-        require(set(args)=={"action","project","binding"},"只接受已登记的项目和绑定")
+        require(set(args)-{"folders"}=={"action","project","binding"},"只接受已登记的项目、绑定和相对目录")
+        selected=sandbox_check.folders(args.get("folders",[]))
         require(meta["access"]=="work" and args["binding"]==meta["binding"],"需要可写项目，请刷新权限")
         def validate():
             require(reg.resolve(key)==meta,"项目已变更")
@@ -85,7 +90,7 @@ def api(reg,cfg,args):
         require(PROBE_LOCK.acquire(blocking=False),"已有自检运行中")
         try:
             validate()
-            result=sandbox_check.diagnose(p.root,validate)
+            result=sandbox_check.diagnose(p.root,validate,selected)
             validate()
             return result
         finally:

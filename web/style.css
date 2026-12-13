@@ -78,3 +78,7 @@ dialog .actions{margin-top:20px;justify-content:end}
 .access-target p,.access-scope{margin-top:5px}.access-target p{user-select:all}
 .access-queue{margin-top:12px;color:#874f12;background:#fff3df;border-radius:9px;padding:9px 12px}
 @media(max-width:480px){.project-head{gap:10px}.project-head .title{gap:8px}}
+
+dialog:has(#full-report){width:min(880px,94vw)}
+#full-report{white-space:pre-wrap;overflow-wrap:anywhere;max-height:60vh;overflow:auto;user-select:text;line-height:1.65}
+.probe-row{overflow-wrap:anywhere;padding:6px 0}

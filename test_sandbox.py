@@ -65,3 +65,44 @@ class SandboxCheck(unittest.TestCase):
     def test_false_success_no_marker(self):
         with patch.object(self,"request",return_value=dict(exitCode=0,stdout="OK",stderr="")):
             self.assertFalse(check.probe(self)["ok"])
+
+    def test_target_checks_include_existing_nested_path_missing_and_nested_repo(self):
+        from contextlib import nullcontext
+        leaf=self.root/"资料"/"输出 1"
+        leaf.mkdir(parents=True)
+        (self.root/"sub"/".git").mkdir(parents=True)
+        selected=check.folders(["资料","资料\\输出 1","missing","sub","资料"])
+        with patch("native.isolated",return_value=nullcontext(self)):
+            result=check.diagnose(self.root,lambda:None,selected)
+        self.assertFalse(result["ok"])
+        self.assertEqual([c["ok"] for c in result["checks"]],[True,True,True,False,False])
+        self.assertFalse((self.root/"missing").exists())
+        self.assertFalse(list(self.root.rglob("gempt-probe-*")))
+        self.assertNotIn(str(self.root),str(result))
+
+    def test_unsafe_folder_input(self):
+        for value in (None,{},["a"]*7,"src",[None],[""],["/abs"],[".."],["C:src"],
+                      ["\\\\server"],["src/../dir"],["src/.git"],["dir."],["dir/aux.txt"],
+                      ["file:stream"],["a|b"],["bad\nname"],[".codex"],["x"*201]):
+            with self.subTest(value=value),self.assertRaises(ValueError):
+                check.folders(value)
+
+    def test_link_component_never_probed(self):
+        dest=self.root/"other"
+        dest.mkdir()
+        link=self.root/"alias"
+        try:
+            link.symlink_to(dest,target_is_directory=True)
+        except OSError:
+            self.skipTest("symlinks unavailable")
+        self.assertFalse(check.probe(self,True,"alias")["ok"])
+        self.assertFalse(list(dest.iterdir()))
+
+    def test_create_folder_failure_leaves_existing_directory_untouched(self):
+        folder=self.root/"gempt-probe-fixed.tmp-dir"
+        folder.mkdir()
+        with patch.object(check.secrets,"token_hex",return_value="fixed"):
+            result=check.probe(self,True)
+        self.assertFalse(result["ok"])
+        self.assertIn("创建子目录",result["hints"][0])
+        self.assertEqual(list(self.root.iterdir()),[folder])
