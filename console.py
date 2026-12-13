@@ -47,13 +47,14 @@ def snapshot(p,meta,task):
                 item["note"]=redact(item["note"],16000)
                 if audit:
                     item["audit"]={k:audit.get(k) for k in (
-                        "report_chars","paged","role","effort","duration_ms","usage","usage_source","exit_code","turn_completed",
+                        "report_chars","paged","windows_sandbox","role","effort","duration_ms","usage","usage_source","exit_code","turn_completed",
                         "session_op","thread_id","turn_id","memory_ids","sandbox","estimated_usd","branch")}
                     item["audit"]["commands"]=[{k:c.get(k) for k in ("command","exit_code","status","later_patch")}
                                                for c in audit.get("commands",[])]
                     item["audit"]["files"]=[{k:f.get(k) for k in ("path","sha256")} for f in audit.get("files",[])]
                 timeline.append(item)
         return dict(meta=meta,models=models,overrides=overrides,queue=jobs,paused=ws.paused(db),notes=notes,
+                    windows=sandbox_check.WINDOWS,mxc=ws.use_mxc(db,meta["binding"]),
                     usage=ws.usage(db,p.cfg),tasks=tasks,task=task,timeline=timeline,rounds=p.cfg["rounds"])
 
 
@@ -78,20 +79,38 @@ def api(reg,cfg,args):
         text=p.report_text(task,args.get("report_seq"))
         return dict(text=redact(text,len(text)),chars=len(text))
     if action=="sandbox_check":
-        require(set(args)-{"folders"}=={"action","project","binding"},"只接受已登记的项目、绑定和相对目录")
+        require(set(args)-{"folders","mode"}=={"action","project","binding"},"无效的自检参数")
+        mode=args.get("mode","current")
+        require(mode=="current" or (sandbox_check.WINDOWS and mode in ("mxc","default")),
+                "无效的 Windows 沙箱选择")
         selected=sandbox_check.folders(args.get("folders",[]))
         require(meta["access"]=="work" and args["binding"]==meta["binding"],"需要可写项目，请刷新权限")
+        def idle(db):
+            busy=db.execute("""SELECT 1 FROM events WHERE state='running' AND seq IN
+                (SELECT max(seq) FROM events GROUP BY task) LIMIT 1""").fetchone()
+            require(not busy,"请等运行中的任务结束再自检")
         def validate():
             require(reg.resolve(key)==meta,"项目已变更")
             with p.db() as db:
-                busy=db.execute("""SELECT 1 FROM events WHERE state='running' AND seq IN
-                    (SELECT max(seq) FROM events GROUP BY task) LIMIT 1""").fetchone()
-                require(not busy,"请等运行中的任务结束再自检")
+                idle(db)
         require(PROBE_LOCK.acquire(blocking=False),"已有自检运行中")
         try:
             validate()
-            result=sandbox_check.diagnose(p.root,validate,selected)
+            with p.db() as db:
+                original=ws.use_mxc(db,meta["binding"])
+            target=original if mode=="current" else mode=="mxc"
+            result=sandbox_check.diagnose(p.root,validate,selected,mxc=target)
             validate()
+            # Explicit opt-in requires all probes to pass. Always permit removing
+            # the override, even if the user's configured backend cannot write.
+            change=mode=="default" or (mode=="mxc" and result["ok"])
+            with p.db() as db:
+                db.execute("BEGIN IMMEDIATE")
+                idle(db)
+                require(ws.use_mxc(db,meta["binding"])==original,"沙箱设置已变更，请刷新")
+                if change:
+                    ws.select_mxc(db,meta["binding"],target)
+                result.update(mxc=ws.use_mxc(db,meta["binding"]),tested_mxc=target)
             return result
         finally:
             PROBE_LOCK.release()

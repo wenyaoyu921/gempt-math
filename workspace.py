@@ -30,6 +30,19 @@ def setup(db):
         key TEXT PRIMARY KEY, value INTEGER NOT NULL)""")
 
 
+def use_mxc(db,binding):
+    return bool(db.execute("SELECT 1 FROM controls WHERE key=? AND value=1",
+                           ("windows_mxc:"+binding,)).fetchone())
+
+
+def select_mxc(db,binding,enabled):
+    key="windows_mxc:"+binding
+    if enabled:
+        db.execute("INSERT OR REPLACE INTO controls VALUES(?,1)",(key,))
+    else:
+        db.execute("DELETE FROM controls WHERE key=?",(key,))
+
+
 def paused(db):
     return bool(db.execute("SELECT 1 FROM controls WHERE key='paused' AND value=1").fetchone())
 

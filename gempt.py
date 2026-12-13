@@ -50,7 +50,12 @@ def execute(root, model, role, prompt, timeout, effort="", record=None):
                "-s", sandbox, "-o", str(result), "-"]
         if effort:
             cmd[-1:-1] = ["-c", f"model_reasoning_effort={json.dumps(effort)}"]
-        cmd[-1:-1] = ["--json", "-c", 'approval_policy="never"', *audit.sandbox_override()]
+        if role=="work" and record.get("windows_sandbox")=="mxc":
+            require(sys.platform=="win32","MXC requires Windows")
+            overrides=["-c",'windows.sandbox="mxc"']
+        else:
+            overrides=audit.sandbox_override()
+        cmd[-1:-1] = ["--json", "-c", 'approval_policy="never"', *overrides]
         try:
             proc = subprocess.run(cmd, cwd=root, input=prompt.encode(), timeout=timeout,
                                   capture_output=True)
@@ -359,7 +364,7 @@ def rpc(project,msg):
         version = args.get("protocolVersion")
         result = dict(protocolVersion=version if version in
                       ("2024-11-05","2025-03-26","2025-06-18","2025-11-25") else "2025-06-18",
-                      capabilities={"tools":{}},serverInfo={"name":getattr(project,"server_name","gempt"),"version":"0.6.4"})
+                      capabilities={"tools":{}},serverInfo={"name":getattr(project,"server_name","gempt"),"version":"0.6.5"})
     elif method=="ping":
         result = {}
     elif method=="tools/list":

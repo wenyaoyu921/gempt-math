@@ -4,6 +4,16 @@ GemPT 是一个本地 MCP 服务。Gemini 理解需求、独立构思、提出�
 
 Gemini 不直接运行命令、编辑代码、调整配置或代做实验。若 GPT 受阻，Gemini 汇报原因和缺少的证据。安装、升级和权限变更由用户或其明确授权的本机 Codex 处理。Hub 对项目派单实施权限检查，IDE 自带工具的权限仍由宿主管理。
 
+## 0.6.5 · 在 Windows 为单个项目测试 MXC
+
+如果根目录通过、已有子目录却报「创建文件 (13)」，请先暂停派单。错误码本身无法确定是哪条权限规则导致的。可在兼容的设备上试用 [Codex 官方 Windows MXC 沙箱](https://developers.openai.com/codex/windows/)，无需手动重置文件夹权限。
+
+1. 等任务空闲后退出控制台，运行 GemPT-Update.cmd，完成后重载 Antigravity。
+2. 在可写项目的「项目总览 → 写入自检」中逐行填写实际写入的已有子目录，选择「全部通过后启用 MXC」，开始自检。留空只检查根目录。自检不派发模型。
+3. 所列各项全部成功后，当前项目绑定与分支的后续 Hub work 使用进程参数 windows.sandbox="mxc"。原生工作会话、临时工作会话均适用。保留 workspace-write 沙箱和原审批策略，不修改全局 Codex 设置、讨论模型、Windows 账户或目录 ACL。控制台显示的「跟随 Codex」表示没有 GemPT 覆盖项。project_status 的 work_sandbox_override 和 evidence 的 windows_sandbox 记录请求的覆盖项。
+4. 实际支持情况取决于 Windows 组件、Codex 版本及管理策略。启用尝试失败时不保存新设置，不自动更换后端重跑。实际任务还需核查工作目录与证据。切换项目权限使旧绑定失效后请重新检查。
+5. 要撤销覆盖，在同一分支重新打开「写入自检」，选择「恢复跟随 Codex，即使自检失败也恢复」，执行后核对「后续执行」。恢复只移除 GemPT 的选择，不修复原有权限问题。
+
 ## 0.6.4 · 长报告与子目录写入自检
 
 1. 等运行中的任务结束，点「退出控制台」。运行工具目录中的 GemPT-Update.cmd，完成后重载 Antigravity。

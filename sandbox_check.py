@@ -181,11 +181,11 @@ def probe(client,write=False,folder="."):
         return failure(stage,exc,before)
 
 
-def diagnose(root,validate,selected=(".",)):
+def diagnose(root,validate,selected=(".",),*,mxc=False):
     import native
     before=logs()
     try:
-        with native.isolated(root,60) as client:
+        with native.isolated(root,60,mxc=mxc) as client:
             validate()
             result=probe(client)
             if not result["ok"]:

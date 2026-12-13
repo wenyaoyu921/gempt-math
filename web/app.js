@@ -78,7 +78,7 @@ function note(n,compact=false){
 function home(){
  const s=state,m=s.meta,writable=m.access==="work";
  return `<div class="heading project-head"><div><div class="title"><h1>${esc(m.name)}</h1>${pill(writable?"可写":"只读",writable?"pending":"good")}
-   <span class="pill">${icons("branch",13)}${esc(m.branch)}</span>${s.paused?pill("已暂停派发","paused"):""}</div><p>${esc(m.root)}</p></div>
+   <span class="pill">${icons("branch",13)}${esc(m.branch)}</span>${s.mxc?pill("MXC","good"):""}${s.paused?pill("已暂停派发","paused"):""}</div><p>${esc(m.root)}</p></div>
    <div class="actions">${writable?`<button id="sandbox">${icons("play",14)}写入自检</button>`:""}<button id="access" class="${writable?"":"primary"}" title="修改此项目的执行权限">${icons(writable?"lock":"unlock",16)}${writable?"恢复只读":"设为可写"}</button></div></div>
    ${routes()}<div class="grid"><section class="card"><div class="section"><h2>最近任务</h2>${link("tasks","查看全部")}</div><div class="list">${entries(s.tasks.slice(0,6))}</div></section>
    <div>${chart()}<section class="card"><div class="section"><h2>项目记忆</h2>${link("memory","管理")}</div>${s.notes.slice(0,2).map(n=>note(n,true)).join("")||empty("memory","暂无记忆","在这里确认要长期保留的项目经验。")}</section></div></div>`;
@@ -87,7 +87,7 @@ function event(e){
   const a=e.audit;
   let audit="";
   if(a){
-    const details=[a.branch,a.sandbox,a.session_op,a.duration_ms!=null?(a.duration_ms/1000).toFixed(1)+" s":null,a.usage?num(a.usage.total)+" Token":null].filter(Boolean);
+    const details=[a.branch,a.sandbox,a.windows_sandbox,a.session_op,a.duration_ms!=null?(a.duration_ms/1000).toFixed(1)+" s":null,a.usage?num(a.usage.total)+" Token":null].filter(Boolean);
     const lines=[a.thread_id?"线程 "+a.thread_id:"",a.turn_id?"轮次 "+a.turn_id:"",
       a.memory_ids?.length?"注入记忆 #"+a.memory_ids.join("、#"):"",
       ...(a.commands||[]).map((c,i)=>"["+i+"] 退出码 "+(c.exit_code??"—")+"  "+c.command+(c.later_patch?"  (之后又有补丁)":"")),
@@ -154,6 +154,10 @@ function checkSandbox(){
  const {project:id,binding,name,root}=state.meta;
  modal("检查写入沙箱",`<div class="access-target"><h3>${esc(name)}</h3><p>${esc(root)}</p></div>
   <p>检查根目录和下方指定目录。每处会创建、核对并清理随机临时文件和空文件夹。不会调用模型、修改已有文件或推进任务。</p>
+  ${state.windows?`<label>Windows 沙箱 · ${esc(state.meta.branch)}
+   <select name="mode"><option value="current">保持当前 · ${state.mxc?"MXC":"跟随 Codex"}</option>
+   ${state.mxc?'<option value="default">恢复跟随 Codex，即使自检失败也恢复</option>':'<option value="mxc">全部通过后启用 MXC</option>'}</select></label>
+   <small>只影响当前项目绑定和分支的后续 work，不修改 Codex 全局设置。MXC 需要兼容的 Windows 11。</small>`:""}
   <label>可选子目录 · 每行一个，最多 6 个<textarea name="folders" rows="4" placeholder="src&#10;src/tests"></textarea></label>
   <small>只填项目内已有的相对路径。留空仅检查根目录。</small>`,async data=>{
    const folders=data.folders.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
@@ -163,15 +167,17 @@ function checkSandbox(){
    controls.forEach(c=>c.disabled=true);
    $("#sandbox").textContent="检查中…";
    try{
-    const result=await call({action:"sandbox_check",project:id,binding,folders});
+    const result=await call({action:"sandbox_check",project:id,binding,folders,mode:data.mode||"current"});
+    if(state?.meta.binding===binding)state.mxc=result.mxc;
     const stage={connect:"连接原生服务",process:"启动沙箱命令",file:"Python 文件读写与清理"}[result.stage];
+    const modeNote=state.windows?`<p>本次测试 · ${result.tested_mxc?"MXC":"跟随 Codex"}<br>后续执行 · ${result.mxc?"MXC":"跟随 Codex"}</p>`:"";
     const message=result.ok?"所列目录的文件读写、创建文件夹和清理均成功。未调用模型。":
-     "未通过 · "+stage+"。请先暂停派单。"+(result.stage==="file"?"命令已启动，请核查 Python 和项目目录访问权限。":"");
+     "未通过 · "+stage+"。请先暂停派单。"+(result.stage==="file"?"命令已启动，请核查下方失败项。":"");
     const details=result.checks?.length?result.checks.map(row=>
      `<p class="probe-row"><b>${esc(row.folder==="."?"根目录":row.folder)}</b> · ${row.ok?"通过":"未通过 · "+esc(row.hints.join("、")||"未取得具体错误码")}</p>`
     ).join(""):result.hints.length?`<p class="access-queue">错误线索 · ${esc(result.hints.join("、"))}</p>`:"";
     const dialog=$("#edit");
-    dialog.innerHTML=`<h2>${result.ok?"写入自检通过":"写入自检未通过"}</h2><h3>${esc(name)}</h3><p>${esc(message)}</p>${details}
+    dialog.innerHTML=`<h2>${result.ok?"写入自检通过":"写入自检未通过"}</h2><h3>${esc(name)}</h3>${modeNote}<p>${esc(message)}</p>${details}
       <div class="actions"><button id="dismiss" class="primary">关闭</button></div>`;
     $("#dismiss").onclick=()=>dialog.close();
     dialog.showModal();

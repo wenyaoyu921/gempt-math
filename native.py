@@ -40,7 +40,8 @@ def check_thread(thread, root, expected=None):
 
 
 class Client:
-    def __init__(self,root,timeout,blocked=()):
+    def __init__(self,root,timeout,blocked=(),*,mxc=False):
+        self.mxc=mxc
         self.root=root
         self.blocked=blocked
         self.seq=0
@@ -51,7 +52,8 @@ class Client:
     def __enter__(self):
         exe=shutil.which("codex")
         require(exe,"Missing Codex executable")
-        overrides=[]
+        require(not self.mxc or sandbox_check.WINDOWS,"MXC requires Windows")
+        overrides=["-c",'windows.sandbox="mxc"'] if self.mxc else []
         for name in self.blocked:
             require(re.fullmatch("[A-Za-z0-9_-]+",name), "Unsupported MCP server name in Codex config")
             overrides.extend(["-c",f"mcp_servers.{name}.enabled=false"])
@@ -66,7 +68,7 @@ class Client:
         self.timer.daemon=True
         self.timer.start()
         try:
-            self.request("initialize",dict(clientInfo=dict(name="gempt",version="0.6.4"),capabilities={}))
+            self.request("initialize",dict(clientInfo=dict(name="gempt",version="0.6.5"),capabilities={}))
             self.send(dict(method="initialized",params={}))
             return self
         except BaseException:
@@ -257,15 +259,15 @@ class Client:
 
 
 @contextlib.contextmanager
-def isolated(root,timeout):
+def isolated(root,timeout,*,mxc=False):
     deadline=time.monotonic()+timeout
-    with Client(root,timeout) as client:
+    with Client(root,timeout,mxc=mxc) as client:
         enabled=client.enabled_servers()
         if not enabled:
             yield client
             return
     # Codex merges configuration maps. Disable each configured MCP server by name.
-    with Client(root,deadline-time.monotonic(),enabled) as client:
+    with Client(root,deadline-time.monotonic(),enabled,mxc=mxc) as client:
         require(not client.enabled_servers(),"Nested Codex MCP servers remain enabled. No turn sent.")
         yield client
 
@@ -275,7 +277,8 @@ def run(root,model,role,prompt,timeout,effort,record,mode,source):
                   sandbox="workspace-write" if role=="work" else "read-only")
     if mode=="resume":
         record["requested_thread"]=source
-    with isolated(root,timeout) as client:
+    mxc=role=="work" and record.get("windows_sandbox")=="mxc"
+    with isolated(root,timeout,mxc=mxc) as client:
         ident=client.open(mode,source,model,role)
         record["thread_id"]=ident
         if mode=="fork":

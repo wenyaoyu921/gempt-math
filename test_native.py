@@ -44,7 +44,9 @@ for line in sys.stdin:
         if mode=="helper":
             send(id=rid,error=dict(message="helper_unknown_error: setup refresh had errors",code=-1))
             continue
-        if mode=="file_fail" and "-I" in a["command"]:
+        if mode=="sub_fail" and a["command"][-2]=="src":
+            out=dict(exitCode=1,stdout="GEMPT:create:13",stderr="")
+        elif mode=="file_fail" and "-I" in a["command"]:
             out=dict(exitCode=1,stdout="",stderr="CreateProcessAsUserW failed: 5")
         else:
             out=dict(exitCode=0,stdout=a["command"][-1],stderr="")
@@ -125,9 +127,11 @@ class NativeTest(unittest.TestCase):
         self.store=base/"store.json"
         self.hub=Hub(self.cfg,self.reg)
         self.p=Project(self.root,self.cfg,home=self.reg.home)
+        self.servers=[]
         real=subprocess.Popen
         def spawn(cmd,*args,**kw):
             if len(cmd)>1 and cmd[1]=="app-server":
+                self.servers.append(cmd)
                 # Isolated Python ignores PYTHONUTF8. Match the UTF-8 JSONL wire on Windows.
                 return real([sys.executable,"-I","-X","utf8","-u","-c",FAKE,str(self.store)],*args,**kw)
             return real(cmd,*args,**kw)
@@ -352,3 +356,69 @@ class NativeTest(unittest.TestCase):
             self.assertEqual(resumed["session_op"],"resume")
             self.assertEqual(resumed["thread_id"],blocked["thread_id"])
             self.assertTrue(resumed["preflight"]["ok"])
+
+    def test_mxc_persists_only_after_success_and_only_for_work(self):
+        args=dict(action="sandbox_check",project="demo",binding=self.reg.resolve("demo")["binding"],
+                  mode="mxc",folders=["src"])
+        def check(**params):
+            return console.api(self.reg,self.cfg,dict(args,**params))
+        with patch("sandbox_check.WINDOWS",False),self.assertRaises(ValueError):
+            check()
+        with patch("sandbox_check.WINDOWS",True):
+            with self.assertRaises(ValueError):
+                check(mode="unknown")
+            with patch.dict(os.environ,GEMPT_TEST_MODE="file_fail"):
+                bad=check()
+                self.assertFalse(bad["ok"])
+                self.assertFalse(bad["mxc"])
+                self.assertTrue(bad["tested_mxc"])
+            self.assertIsNone(self.hub.dispatch("project_status",dict(project="demo"))["work_sandbox_override"])
+            first=self.report("work",session="native")
+            self.assertNotIn("windows_sandbox",first)
+            self.servers.clear()
+            good=check()
+            self.assertTrue(good["ok"] and good["mxc"])
+            self.assertTrue(check(mode="current")["tested_mxc"])
+            self.assertEqual(self.hub.dispatch("project_status",dict(project="demo"))["work_sandbox_override"],"mxc")
+            resumed=self.report("work")
+            self.assertEqual(resumed["thread_id"],first["thread_id"])
+            self.assertEqual(resumed["windows_sandbox"],"mxc")
+            self.assertEqual(resumed["sandbox"],"workspace-write")
+            self.assertTrue(self.servers)
+            for cmd in self.servers:
+                self.assertIn('windows.sandbox="mxc"',cmd)
+                self.assertIn('sandbox_mode="read-only"',cmd)
+            record=self.report("math",task="other",session="native")
+            self.assertNotIn("windows_sandbox",record)
+            self.assertNotIn('windows.sandbox="mxc"',self.servers[-1])
+            with patch.dict(os.environ,GEMPT_TEST_MODE="helper"):
+                result=check(mode="default")
+                self.assertFalse(result["ok"] or result["mxc"] or result["tested_mxc"])
+            self.assertIsNone(self.hub.dispatch("project_status",dict(project="demo"))["work_sandbox_override"])
+
+    def test_mxc_mixed_results_never_save_and_binding_changes_do_not_reuse(self):
+        def enable():
+            return console.api(self.reg,self.cfg,dict(action="sandbox_check",project="demo",
+                binding=self.reg.resolve("demo")["binding"],mode="mxc",folders=["src"]))
+        with patch("sandbox_check.WINDOWS",True):
+            with patch.dict(os.environ,GEMPT_TEST_MODE="sub_fail"):
+                result=enable()
+            self.assertEqual([c["ok"] for c in result["checks"]],[True,False])
+            self.assertFalse(result["mxc"])
+            self.assertTrue(enable()["mxc"])
+            self.reg.change("demo","read-only")
+            self.reg.change("demo","work")
+            self.assertIsNone(self.hub.dispatch("project_status",dict(project="demo"))["work_sandbox_override"])
+
+    def test_mxc_temporary_work_uses_single_override(self):
+        import gempt
+        def respond(cmd,**kwargs):
+            self.assertEqual([a for a in cmd if a.startswith("windows.sandbox=")],['windows.sandbox="mxc"'])
+            self.assertIn("workspace-write",cmd)
+            self.assertIn('approval_policy="never"',cmd)
+            Path(cmd[cmd.index("-o")+1]).write_text("answer")
+            return subprocess.CompletedProcess(cmd,0,b"",b"")
+        with patch("gempt.sys.platform","win32"),patch("gempt.subprocess.run",side_effect=respond), \
+                patch("evidence.sandbox_override",side_effect=AssertionError):
+            self.assertEqual(gempt.execute(self.root,"code","work","request",20,
+                                           record={"windows_sandbox":"mxc"}),"answer")
