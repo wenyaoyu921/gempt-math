@@ -28,6 +28,7 @@ for(const [key,part] of Object.entries({home:"工作区",tasks:"执行证据",us
 }
 page="home";render();
 assert.ok($("#content").innerHTML.includes("设为可写"));
+assert.ok(!$("#content").innerHTML.includes("写入自检"));
 state.meta.root="C:/研究/<script>bad</script>";
 accessEditor();
 assert.ok($("#edit").innerHTML.includes("确认设为可写"));
@@ -36,6 +37,10 @@ assert.ok($("#edit").innerHTML.includes("C:/研究/&lt;script&gt;"));
 assert.ok(!$("#edit").innerHTML.includes("<script>"));
 state.meta.access="work";render();
 assert.ok($("#content").innerHTML.includes("恢复只读"));
+assert.ok($("#content").innerHTML.includes("写入自检"));
+checkSandbox();
+assert.ok($("#edit").innerHTML.includes("开始自检"));
+assert.ok(!$("#edit").innerHTML.includes("<script>"));
 accessEditor();
 assert.ok($("#edit").innerHTML.includes("确认恢复只读"));
 modelEditor("math");

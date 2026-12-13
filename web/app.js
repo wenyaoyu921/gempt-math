@@ -79,7 +79,7 @@ function home(){
  const s=state,m=s.meta,writable=m.access==="work";
  return `<div class="heading project-head"><div><div class="title"><h1>${esc(m.name)}</h1>${pill(writable?"可写":"只读",writable?"pending":"good")}
    <span class="pill">${icons("branch",13)}${esc(m.branch)}</span>${s.paused?pill("已暂停派发","paused"):""}</div><p>${esc(m.root)}</p></div>
-   <button id="access" class="${writable?"":"primary"}" title="修改此项目的执行权限">${icons(writable?"lock":"unlock",16)}${writable?"恢复只读":"设为可写"}</button></div>
+   <div class="actions">${writable?`<button id="sandbox">${icons("play",14)}写入自检</button>`:""}<button id="access" class="${writable?"":"primary"}" title="修改此项目的执行权限">${icons(writable?"lock":"unlock",16)}${writable?"恢复只读":"设为可写"}</button></div></div>
    ${routes()}<div class="grid"><section class="card"><div class="section"><h2>最近任务</h2>${link("tasks","查看全部")}</div><div class="list">${entries(s.tasks.slice(0,6))}</div></section>
    <div>${chart()}<section class="card"><div class="section"><h2>项目记忆</h2>${link("memory","管理")}</div>${s.notes.slice(0,2).map(n=>note(n,true)).join("")||empty("memory","暂无记忆","在这里确认要长期保留的项目经验。")}</section></div></div>`;
 }
@@ -135,6 +135,30 @@ function modal(title,fields,submit,label="保存"){
   dialog.close();submit(data);
  };
  dialog.showModal();
+}
+function checkSandbox(){
+ const {project:id,binding,name,root}=state.meta;
+ modal("检查写入沙箱",`<div class="access-target"><h3>${esc(name)}</h3><p>${esc(root)}</p></div>
+  <p>通过 Codex 原生服务启动一条测试命令，再用 Python 在项目根目录新建、核对并删除一个随机临时文件。不会启动模型、修改已有文件或推进任务。</p>`,async()=>{
+   if(locked||project()!==id||state?.meta.binding!==binding)return;
+   locked=true;request++;
+   const controls=["#project","#refresh","#pause","#exit","#sandbox","#access"].map($);
+   controls.forEach(c=>c.disabled=true);
+   $("#sandbox").textContent="检查中…";
+   try{
+    const result=await call({action:"sandbox_check",project:id,binding});
+    const stage={connect:"连接原生服务",process:"启动沙箱命令",file:"Python 文件读写与清理"}[result.stage];
+    const message=result.ok?"测试命令和临时文件读写、清理均成功。未调用模型。":
+     "未通过 · "+stage+"。请先暂停派单。"+(result.stage==="file"?"命令已启动，请核查 Python 和项目目录访问权限。":"");
+    const details=result.hints.length?`<p class="access-queue">错误线索 · ${esc(result.hints.join("、"))}</p>`:"";
+    const dialog=$("#edit");
+    dialog.innerHTML=`<h2>${result.ok?"写入自检通过":"写入自检未通过"}</h2><h3>${esc(name)}</h3><p>${esc(message)}</p>${details}
+      <div class="actions"><button id="dismiss" class="primary">关闭</button></div>`;
+    $("#dismiss").onclick=()=>dialog.close();
+    dialog.showModal();
+   }catch(e){toast(e.message)}
+   finally{controls.forEach(c=>c.disabled=false);locked=false;render()}
+  },"开始自检");
 }
 function accessEditor(){
  const {name,project:id,binding,root,branch,access}=state.meta;
@@ -237,6 +261,7 @@ document.addEventListener("click",e=>{
  const b=e.target.closest("button");if(!b||!state||locked)return;
  const d=b.dataset;
  if(d.page||d.task){page=d.page||"tasks";task=d.task||null;nav();if(page==="tasks"){refresh(true)}else{render();refresh(true)}return}
+ if(b.id==="sandbox"){checkSandbox();return}
  if(b.id==="access"){accessEditor();return}
  if(d.route)modelEditor(d.route);
  if(b.id==="add")modal("新建项目记忆",`<p>确认的内容可提供给后续模型。请勿保存密钥、账号或个人敏感信息。</p>

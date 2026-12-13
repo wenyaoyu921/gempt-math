@@ -12,6 +12,7 @@ from unittest.mock import patch
 from gempt import Project
 from hub import Hub
 import native
+import console
 from projects import Registry
 import sessions
 
@@ -36,6 +37,17 @@ for line in sys.stdin:
         out=dict(text=a["text"],cwd=str(pathlib.Path.cwd()),utf8=sys.flags.utf8_mode)
     elif method=="config/read":
         out={"config":{}}
+    elif method=="command/exec":
+        policy=a["sandboxPolicy"]
+        assert policy["type"]=="workspaceWrite" and not policy["networkAccess"] and not policy["writableRoots"]
+        assert pathlib.Path(a["cwd"]).samefile(".")
+        if mode=="helper":
+            send(id=rid,error=dict(message="helper_unknown_error: setup refresh had errors",code=-1))
+            continue
+        if mode=="file_fail" and "-I" in a["command"]:
+            out=dict(exitCode=1,stdout="",stderr="CreateProcessAsUserW failed: 5")
+        else:
+            out=dict(exitCode=0,stdout=a["command"][-1],stderr="")
     elif method=="thread/list":
         out={"data":list(threads.values())}
     elif method=="thread/read":
@@ -279,3 +291,42 @@ class NativeTest(unittest.TestCase):
         self.hub.run=lambda *args:self.fail("unexpected CLI call")
         self.assertEqual(self.act("math",session="fork",fork_from="1"*32)["state"],"failed")
         self.assertIn("No recoverable", self.act("retry")["note"])
+
+
+    def test_sandbox_self_test_does_not_dispatch_or_open_thread(self):
+        args=dict(action="sandbox_check",project="demo",binding=self.reg.resolve("demo")["binding"])
+        def check(**params):
+            return console.api(self.reg,self.cfg,dict(args,**params))
+        self.assertTrue(check()["ok"])
+        with patch.dict(os.environ,GEMPT_TEST_MODE="helper"):
+            result=check()
+            self.assertEqual(result["stage"],"process")
+            self.assertFalse(result["ok"])
+        with patch.dict(os.environ,GEMPT_TEST_MODE="file_fail"):
+            result=check()
+            self.assertEqual(result["stage"],"file")
+            self.assertIn("进程启动 (5)",result["hints"])
+        with self.assertRaises(ValueError):
+            check(command=["ignored"])
+        with self.assertRaises(ValueError):
+            check(binding="stale")
+        self.reg.change("demo","read-only")
+        with self.assertRaises(ValueError):
+            check(binding=self.reg.resolve("demo")["binding"])
+        self.assertEqual(self.p.history(),[])
+        self.assertFalse(self.store.exists())
+        self.assertFalse(self.store.with_suffix(".sent").exists())
+
+    def test_windows_setup_error_before_turn_and_native_retry(self):
+        with patch("sandbox_check.WINDOWS",True):
+            with patch.dict(os.environ,GEMPT_TEST_MODE="helper"):
+                row=self.act("work",session="native")
+                self.assertEqual(row["state"],"failed")
+                self.assertFalse(self.store.with_suffix(".sent").exists())
+                blocked=self.p.evidence("test",row["seq"])
+                self.assertNotIn("turn_id",blocked)
+                self.assertFalse(blocked["preflight"]["ok"])
+            resumed=self.report("retry")
+            self.assertEqual(resumed["session_op"],"resume")
+            self.assertEqual(resumed["thread_id"],blocked["thread_id"])
+            self.assertTrue(resumed["preflight"]["ok"])

@@ -11,6 +11,7 @@ import time
 import uuid
 
 import evidence
+import sandbox_check
 
 
 def require(ok, message):
@@ -65,7 +66,7 @@ class Client:
         self.timer.daemon=True
         self.timer.start()
         try:
-            self.request("initialize",dict(clientInfo=dict(name="gempt",version="0.6.2"),capabilities={}))
+            self.request("initialize",dict(clientInfo=dict(name="gempt",version="0.6.3"),capabilities={}))
             self.send(dict(method="initialized",params={}))
             return self
         except BaseException:
@@ -188,9 +189,7 @@ class Client:
         return ident
 
     def turn(self,ident,model,role,effort,prompt,record):
-        policy=dict(type="workspaceWrite" if role=="work" else "readOnly",networkAccess=False)
-        if role=="work":
-            policy.update(writableRoots=[],excludeSlashTmp=False,excludeTmpdirEnvVar=False)
+        policy=sandbox_check.policy(role)
         params=dict(threadId=ident,cwd=str(self.root),model=model,approvalPolicy="never",
                     sandboxPolicy=policy,input=[dict(type="text",text=prompt,text_elements=[])])
         if effort:
@@ -281,6 +280,8 @@ def run(root,model,role,prompt,timeout,effort,record,mode,source):
         record["thread_id"]=ident
         if mode=="fork":
             record["forked_from"]=source
+        if role=="work":
+            sandbox_check.guard(client,record)
         answer=client.turn(ident,model,role,effort,prompt,record)
     record["server_exit"]=client.proc.returncode
     if client.proc.returncode:

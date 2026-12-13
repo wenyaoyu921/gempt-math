@@ -1,4 +1,4 @@
-"""GemPT console. Local, token-protected, with no model-launch or workspace-write endpoint."""
+"""GemPT console. Local, token-protected, with no model launch or arbitrary command endpoint."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import json
@@ -9,12 +9,15 @@ import sys
 import os
 
 import desktop
+import sandbox_check
+import threading
 
 from evidence import redact
 from gempt import Project, load_config, require
 from projects import Registry
 import workspace as ws
 
+PROBE_LOCK=threading.Lock()
 APP=Path(__file__).resolve().parent
 ASSETS={"/gempt.ico":("gempt.ico","image/x-icon"),"/":("index.html","text/html"),"/app.js":("app.js","text/javascript"),"/style.css":("style.css","text/css")}
 
@@ -70,6 +73,23 @@ def api(reg,cfg,args):
     else:
         meta=reg.resolve(key)
     p=Project(Path(meta["root"]),cfg,home=reg.home)
+    if action=="sandbox_check":
+        require(set(args)=={"action","project","binding"},"只接受已登记的项目和绑定")
+        require(meta["access"]=="work" and args["binding"]==meta["binding"],"需要可写项目，请刷新权限")
+        def validate():
+            require(reg.resolve(key)==meta,"项目已变更")
+            with p.db() as db:
+                busy=db.execute("""SELECT 1 FROM events WHERE state='running' AND seq IN
+                    (SELECT max(seq) FROM events GROUP BY task) LIMIT 1""").fetchone()
+                require(not busy,"请等运行中的任务结束再自检")
+        require(PROBE_LOCK.acquire(blocking=False),"已有自检运行中")
+        try:
+            validate()
+            result=sandbox_check.diagnose(p.root,validate)
+            validate()
+            return result
+        finally:
+            PROBE_LOCK.release()
     if action not in ("snapshot","access"):
         require(meta["binding"]==args.get("binding"),"项目或分支已变更，请刷新")
         with p.db() as db:
