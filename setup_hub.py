@@ -30,8 +30,10 @@ def probe(entry):
     info=replies[1]["serverInfo"]
     check(info["name"]==SERVICE,"Wrong MCP server")
     tools={t["name"]:t for t in replies[2]["tools"]}
-    check({"memory","queue","list_sessions","list_projects","register_project","select_project","project_status","history","act","evidence"}
+    check({"onboard_projects","memory","queue","list_sessions","list_projects","register_project","select_project","project_status","history","act","evidence"}
           <= tools.keys(),"Missing hub tools")
+    check(set(tools["onboard_projects"]["inputSchema"]["properties"]["op"]["enum"])==
+          {"scan","link","create","init"},"Incomplete project onboarding")
     props=tools["act"]["inputSchema"]["properties"]
     check("native" in props.get("session",{}).get("enum",[]),
           "Missing native session option")
@@ -62,8 +64,16 @@ def install(base, remove=False, app=APP):
     legacy=text.split("<!-- gempt-hub-native-v1 -->",1)[0].rstrip().splitlines()
     preview=text.split("<!-- gempt-hub-coordinator-v1 -->",1)[0].rstrip().splitlines()
     released=text.split("<!-- gempt-console-v1 -->",1)[0].rstrip().splitlines()
+    # Versions before 0.6 used a CLI-only second rule. Match complete shipped texts, never prefixes.
+    prior_versions = {
+        COORDINATOR_V1,
+        "ce8452c287fe8dff3d690aa2d19617f6aabae423e8cd4fea661f2af7a1679be1",
+        "f99d132fdacdf9abfb8e55506868c0d65f275d3980ea892beadfdf871dbb7673",
+        "c6814143661ee47b9e5be8c2d440b6094699c8e8f3bfbe55c75dc06f20c6f20d",
+        "5839e4060e99f49c09de9f5ccacbd3f86d20f544c78ad344fd713e6d38077817",
+    }
     prev_hash=hashlib.sha256("\n".join(prev_text or []).encode()).hexdigest()
-    check(prev_text is None or prev_text in (current,legacy,preview,released) or prev_hash==COORDINATOR_V1,
+    check(prev_text is None or prev_text in (current,legacy,preview,released) or prev_hash in prior_versions,
           "Different gempt-hub.md found. No changes.")
     # Preflight both instruction files before touching the MCP configuration.
     check(skill.parent.resolve()==base.resolve()/"skills"/SKILL,

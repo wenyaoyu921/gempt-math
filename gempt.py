@@ -76,13 +76,17 @@ ALLOWED = {"new":["discuss","math","work"], "discussion":["discuss","math","deci
            "failed":["retry","cancel"], "running":["recover"]}
 
 
+def state_path(root, home):
+    key = hashlib.sha256(os.path.normcase(str(root)).encode()).hexdigest()
+    return Path(home or Path.home()/".gempt") / key / "state.sqlite3"
+
+
 class Project:
     def __init__(self, root, cfg, run=execute, home=None):
         self.root = Path(root).resolve(strict=True)
         require(self.root.is_dir(), "Invalid workspace")
         self.cfg, self.run = cfg, run
-        key = hashlib.sha256(os.path.normcase(str(self.root)).encode()).hexdigest()
-        folder = Path(home or Path.home()/".gempt") / key
+        folder = state_path(self.root,home).parent
         require(not folder.is_relative_to(self.root), "State must live outside workspace")
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.path = folder / "state.sqlite3"
@@ -259,7 +263,7 @@ def rpc(project,msg):
         version = args.get("protocolVersion")
         result = dict(protocolVersion=version if version in
                       ("2024-11-05","2025-03-26","2025-06-18","2025-11-25") else "2025-06-18",
-                      capabilities={"tools":{}},serverInfo={"name":getattr(project,"server_name","gempt"),"version":"0.5.0"})
+                      capabilities={"tools":{}},serverInfo={"name":getattr(project,"server_name","gempt"),"version":"0.6.0"})
     elif method=="ping":
         result = {}
     elif method=="tools/list":

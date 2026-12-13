@@ -1,4 +1,4 @@
-"""Machine-local GemPT registry. Only the local CLI can authorize a filesystem root."""
+"""Machine-local GemPT registry. New paths require the local CLI or interactive approval."""
 import argparse
 import contextlib
 import hashlib
@@ -86,28 +86,42 @@ class Registry:
                     access="work" if row["writable"] else "read-only",
                     active=bool(row["active"]))
 
+    @staticmethod
+    def validate_label(project,name):
+        require(isinstance(project,str) and re.fullmatch("[a-z][a-z0-9_-]{0,47}",project),
+                "Use a lower-case project ID")
+        require(isinstance(name,str) and name.strip() and len(name)<=80 and name.isprintable(), "Invalid label")
+
+    @staticmethod
+    def check_mapping(db,project,name,root):
+        for row in db.execute("SELECT * FROM projects"):
+            old = Path(row["root"])
+            require(row["id"] != project, "ID in use. Existing mapping was preserved.")
+            require(not root.is_relative_to(old) and not old.is_relative_to(root),
+                    "Duplicate or nested repository. Select separate roots.")
+            require({project,name.casefold()}.isdisjoint({row["id"],row["name"].casefold()}),
+                    "Ambiguous name or ID")
+
+    def insert(self,db,project,name,root,identity,work,stage):
+        row = db.execute("SELECT * FROM projects WHERE id=?",(project,)).fetchone()
+        if row:
+            require(Path(row["root"]) == root and row["identity"] == identity and row["name"] == name
+                    and row["writable"] == int(work) and row["active"] == int(not stage),
+                    "ID in use. Existing mapping was preserved.")
+            return self.public(row)
+        self.check_mapping(db,project,name,root)
+        db.execute("INSERT INTO projects VALUES(?,?,?,?,?,?,?)",
+                   (project,name,str(root),identity,int(work),int(not stage),secrets.token_hex(16)))
+        return self.public(db.execute("SELECT * FROM projects WHERE id=?",(project,)).fetchone())
+
     def add(self, project, name, root, work=False, stage=False):
-        require(re.fullmatch("[a-z][a-z0-9_-]{0,47}",project), "Use a lower-case project ID")
-        require(name.strip() and len(name)<=80 and name.isprintable(), "Invalid label")
+        self.validate_label(project,name)
         require(root.is_absolute(), "Use an absolute project root")
         root = root.resolve(strict=True)
         identity = signature(root,self.home)
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            for row in db.execute("SELECT * FROM projects"):
-                old = Path(row["root"])
-                if row["id"] == project:
-                    require(old == root and row["identity"] == identity and row["name"] == name
-                            and row["writable"] == int(work) and row["active"] == int(not stage),
-                            "ID in use. Existing mapping was preserved.")
-                    return self.public(row)
-                require(not root.is_relative_to(old) and not old.is_relative_to(root),
-                        "Duplicate or nested repository. Select separate roots.")
-                require({project,name.casefold()}.isdisjoint({row["id"],row["name"].casefold()}),
-                        "Ambiguous name or ID")
-            db.execute("INSERT INTO projects VALUES(?,?,?,?,?,?,?)",
-                       (project,name,str(root),identity,int(work),int(not stage),secrets.token_hex(16)))
-            return self.public(db.execute("SELECT * FROM projects WHERE id=?",(project,)).fetchone())
+            return self.insert(db,project,name,root,identity,work,stage)
 
     def find(self, query):
         require(isinstance(query,str) and query.strip(), "Provide ID, label or absolute workspace")

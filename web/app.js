@@ -187,7 +187,7 @@ async function start(){
   if(project()!==prev){request++;state=null;task=null;$("#pause").disabled=true;$("#content").textContent="正在切换项目…"}
   if(!projects.length){state=null;task=null;$("#pause").disabled=true;nav();
    $("#project").innerHTML='<option value="">暂无项目</option>';connected(true);
-   $("#content").innerHTML=empty("home","还没有已登记项目","先由本机 Codex 或用户使用 projects.py 登记可信的 Git 根目录，再刷新。");return;
+   $("#content").innerHTML=empty("home","还没有已登记项目","在 Antigravity 中告诉 Gemini「用 GemPT 接入这个项目」，核对本机确认框后点击刷新。");return;
   }
   await refresh(true);
  }catch(e){connected(false);$("#content").innerHTML=empty("refresh","无法连接控制台",e.message)}
