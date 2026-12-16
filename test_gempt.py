@@ -206,3 +206,20 @@ class Test(unittest.TestCase):
         with self.assertRaises(sqlite3.ProgrammingError):
             con.execute("SELECT 1")
         self.assertEqual(self.p.history("discard"), [])
+
+    def test_history_budget_includes_failures_excludes_decision(self):
+        with patch.object(self.p,"run",side_effect=ValueError("offline")):
+            self.act("discuss")
+            self.act("retry")
+        self.act("retry")
+        self.act("decide","choose")
+        self.act("work")
+        self.act("work")
+        row=self.p.history("ray")[-1]
+        self.assertEqual((row["seq"],row["rounds_used"],row["rounds_limit"],row["rounds_remaining"]),
+                         (11,5,6,1))
+        self.assertNotIn("上一轮补丁失败",self.calls[-1][3])
+        self.assertEqual(self.act("math",task="unrelated")["rounds_remaining"],5)
+        self.assertEqual(self.act("work")["rounds_remaining"],0)
+        with self.assertRaisesRegex(ValueError,"Task limit"):
+            self.act("work")

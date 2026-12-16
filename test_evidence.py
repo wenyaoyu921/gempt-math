@@ -139,3 +139,42 @@ class EvidenceTests(unittest.TestCase):
             result = self.project.act("trial",0,"work","test",False)
         self.assertEqual(result["state"],"failed")
         self.assertTrue(self.project.evidence("trial",result["seq"])["timeout"])
+
+    def test_patch_only_failure_then_verified_creation_in_same_task(self):
+        self.cfg["rounds"]=2
+        src=self.root/"src with space"
+        src.mkdir()
+        artifact="src with space/module.py"
+        events=[dict(type="item.completed",item=dict(type="command_execution",command="probe",
+                     aggregated_output="probe ok",status="completed",exit_code=0)),
+                dict(type="item.completed",item=dict(type="file_change",status="failed")),
+                dict(type="turn.completed")]
+        def fake(root,model,role,prompt,timeout,effort,record):
+            if record["run_seq"]==1:
+                with (src/"probe.tmp").open("x") as f:
+                    f.write("probe")
+                (src/"probe.tmp").unlink()
+                evidence.collect(record,"\n".join(map(json.dumps,events)).encode(),b"",0)
+                return "Failed to write file"
+            self.assertIn("上一轮补丁失败",prompt)
+            self.assertIn("明确拒绝访问",prompt)
+            self.assertIn("独占创建",prompt)
+            with (src/"module.py").open("x",encoding="utf-8") as f:
+                f.write("assert 2 + 2 == 4\nprint('verified')\n")
+            proc=subprocess.run([sys.executable,"-I","-B",artifact],cwd=root,capture_output=True,check=True)
+            event=dict(type="item.completed",item=dict(type="command_execution",command="run check",
+                       aggregated_output=proc.stdout.decode(),status="completed",exit_code=proc.returncode))
+            evidence.collect(record,"\n".join(map(json.dumps,[event,events[-1]])).encode(),b"",0)
+            return "ready"
+        with patch.object(self.project,"run",side_effect=fake):
+            first=self.project.act("new",0,"work","test",False)
+            self.assertEqual(first["rounds_remaining"],1)
+            self.assertTrue(self.project.evidence("new",first["seq"])["patch_failed"])
+            with self.assertRaises(ValueError):
+                self.project.act("new",first["seq"],"accept","check",command_index=0,artifact=artifact)
+            second=self.project.act("new",first["seq"],"work","finish",False)
+            self.assertEqual(second["state"],"review",second)
+            self.assertEqual(second["rounds_remaining"],0)
+            done=self.project.act("new",second["seq"],"accept","verified",command_index=0,artifact=artifact)
+            self.assertEqual(done["state"],"done")
+            self.assertTrue(self.project.evidence("new",first["seq"])["patch_failed"])

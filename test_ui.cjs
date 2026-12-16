@@ -16,7 +16,7 @@ state={
   notes:[{id:1,body:"<script>oops</script>",at:"2026-01-01",kind:"constraint",active:0}],
   queue:[{id:1,task:"example",role:"math",at:"2026-01-01",summary:"<script>oops</script>"}],
   task:"example",timeline:[{seq:2,action:"report",state:"discussion",note:"<script>oops</script>",
-    audit:{paged:true,report_chars:28000,commands:[{command:"<script>bad</script>",exit_code:0}],files:[]}}],
+    audit:{paged:true,report_chars:28000,patch_failed:true,git_ok:true,file_count:0,commands:[{command:"<script>bad</script>",exit_code:0}],files:[]}}],
   usage:{day:"2026-01-01",limit:10,calls:1,remaining:9,priced:0,measured:0,tokens:0,estimated_usd:null,
     groups:[{model:"idea-v1",action:"discuss",calls:1,measured:0}],trend:[{calls:1,day:"2026-01-01"}]}
 };
@@ -24,7 +24,10 @@ for(const [key,part] of Object.entries({home:"工作区",tasks:"执行证据",us
   page=key;render();
   const view=$("#content").innerHTML;
   assert.ok(view.includes(part),key);
-  if(key==="tasks")assert.ok(view.includes('data-report="2"'));
+  if(key==="tasks"){
+    assert.ok(view.includes('data-report="2"'));
+    assert.ok(view.includes("补丁失败 · Git 未发现文件变化"));
+  }
   assert.ok(!view.includes("<script>"),key);
 }
 page="home";render();
