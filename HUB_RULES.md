@@ -62,3 +62,6 @@ description: GemPT 项目创建、接入、定位与协作验收
 - 派发前核对 project_status 的 paused、pause_reason、consecutive_failures、limits 和 usage，具体任务再查 history(task) 的 rounds_remaining。每日上限按项目 UTC 日计算，轮次按任务累计。limits.timeout 以秒计。决定、验收、轮询和读取证据不消耗派发次数。
 - pause_reason=failures 表示该项目连续三次派发失败，已自动暂停。停止派单、重试和启动队列。先核查最近报告与 evidence，概括共同原因、实际产物和解决建议。不要通过换任务、项目、分支或会话绕过。手动暂停同样需要尊重。
 - 需要调整时请用户打开控制台「项目总览 → 派发设置」。核查后由用户点击「恢复派发」，恢复本身不授权重跑。得到继续任务的授权后再核实项目、状态、额度和最新 seq。
+
+- 发现 orchestrator_helper_launch_canceled 或 ShellExecuteExW failed to launch setup helper: 1223 时，保留证据并停止重派。只能确定启动操作被取消，不能推断谁点了取消或弹窗超时。先对照 project_status.work_sandbox_override 与当轮 evidence.windows_sandbox、preflight、transport。没有覆盖项表示跟随 Codex，不能据此判断实际后端。若是 review，不要宣称模型没有启动。
+- 提醒用户仅在当前项目、当前分支运行「写入自检」。其他项目启用 MXC 不会带到这里。兼容设备上可由用户选择「全部通过后启用 MXC」，填入本次涉及的已有相对目录。已启用时保持当前 MXC 检查。不得要求用户无条件批准系统弹窗、修改权限或关闭隔离。自检成功且用户授权继续后再核查最新 seq 和暂停状态，review 用 work，不自动重派。

@@ -96,7 +96,13 @@ for line in sys.stdin:
         usage(tid,30)
         item("agentMessage",text="interim",phase="commentary")
         send(id=rid,result={"turn":{"id":tid}})
-        if sandbox=="workspaceWrite":
+        if sandbox=="workspaceWrite" and mode in ("cancel_helper","cancel_then_success"):
+            for _ in range(2):
+                item("commandExecution",command="probe",status="failed",exitCode=-1,
+                     aggregatedOutput="orchestrator_helper_launch_canceled: ShellExecuteExW failed to launch setup helper: 1223")
+            if mode=="cancel_then_success":
+                item("commandExecution",command="check",aggregatedOutput="ok",status="completed",exitCode=0)
+        elif sandbox=="workspaceWrite":
             pathlib.Path("artifact.txt").write_text("example")
             item("fileChange",status="completed")
             item("commandExecution",command="python verify.py",aggregatedOutput="42",status="completed",exitCode=0)
@@ -422,3 +428,26 @@ class NativeTest(unittest.TestCase):
                 patch("evidence.sandbox_override",side_effect=AssertionError):
             self.assertEqual(gempt.execute(self.root,"code","work","request",20,
                                            record={"windows_sandbox":"mxc"}),"answer")
+
+    def test_helper_launch_canceled_review_counts_once_per_turn(self):
+        with patch("sandbox_check.WINDOWS",True),patch.dict(os.environ,GEMPT_TEST_MODE="cancel_helper"):
+            for count in range(1,4):
+                row=self.act("work",session="native")
+                self.assertEqual(row["state"],"review")
+                self.assertEqual(row["consecutive_failures"],count)
+                self.assertEqual(row["paused"],count==3)
+                record=self.p.evidence("test",row["seq"])
+                self.assertTrue(record["preflight"]["ok"])
+                self.assertTrue(record["helper_launch_canceled"] and record["counted_as_failure"])
+                self.assertEqual(record["file_count"],0)
+                self.assertEqual(len(record["commands"]),2)
+            snap=console.api(self.reg,self.cfg,dict(action="snapshot",project="demo",task="test"))
+            self.assertTrue(snap["timeline"][0]["audit"]["helper_launch_canceled"])
+            self.assertEqual(snap["pause_reason"],"failures")
+
+    def test_success_after_canceled_command_does_not_pause(self):
+        with patch.dict(os.environ,GEMPT_TEST_MODE="cancel_then_success"):
+            record=self.report("work",session="native")
+        self.assertTrue(record["commands"][0]["helper_launch_canceled"])
+        self.assertFalse(record.get("helper_launch_canceled"))
+        self.assertFalse(record["counted_as_failure"])

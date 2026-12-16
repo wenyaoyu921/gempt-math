@@ -110,6 +110,7 @@ function event(e){
   let audit="";
   if(a){
     const details=[a.branch,a.sandbox,a.windows_sandbox,a.session_op,a.duration_ms!=null?(a.duration_ms/1000).toFixed(1)+" s":null,a.usage?num(a.usage.total)+" Token":null].filter(Boolean);
+    if(a.helper_launch_canceled)details.push("最后一条命令的沙箱设置助手启动已取消 · 请核对本项目的写入自检");
     if(a.patch_failed)details.push(a.git_ok&&a.file_count===0?"补丁失败 · Git 未发现文件变化":"有补丁失败 · 请核查最终文件与测试");
     const lines=[a.thread_id?"线程 "+a.thread_id:"",a.turn_id?"轮次 "+a.turn_id:"",
       a.memory_ids?.length?"注入记忆 #"+a.memory_ids.join("、#"):"",

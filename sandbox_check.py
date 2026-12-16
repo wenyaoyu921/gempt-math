@@ -6,6 +6,8 @@ import secrets
 import subprocess
 import sys
 
+from evidence import helper_launch_canceled
+
 
 WINDOWS=sys.platform=="win32"
 
@@ -49,6 +51,8 @@ def recent(before):
 def hints(text):
     # Emit fixed categories, never a path, filename, log excerpt or arbitrary error message.
     found=[]
+    if helper_launch_canceled(text):
+        found.append("沙箱设置助手启动已取消 (1223)")
     for line in text.casefold().splitlines():
         if not re.search(r"fail|denied|拒绝访问|os error|errors=\[.+\]|exception",line):
             continue

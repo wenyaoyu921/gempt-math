@@ -46,6 +46,13 @@ def token_counts(raw):
     return dict(input=values[0],cached=values[1],output=values[2],total=values[0]+values[2])
 
 
+def helper_launch_canceled(text):
+    """Require the setup-helper signature, not a generic exit code or cancellation."""
+    return bool(re.search(r"\borchestrator_helper_launch_cancell?ed\b|"
+                          r"\bshellexecuteexw failed to launch setup helper:\s*1223\b",
+                          text or "", re.I))
+
+
 def collect(record, stdout, stderr, code):
     record.update(exit_code=code, commands=[], errors=[], turn_completed=False)
     record["stderr_tail"] = redact((stderr or b"")[-4096:].decode("utf8","replace"),4096)
@@ -75,6 +82,9 @@ def collect(record, stdout, stderr, code):
                     command=redact(item.get("command"),1024),
                     output=redact(item.get("aggregated_output"),3000),
                     exit_code=item.get("exit_code"), status=item.get("status")))
+                cmd=record["commands"][-1]
+                if (cmd["status"]=="failed" or cmd["exit_code"] not in (None,0)) and helper_launch_canceled(cmd["output"]):
+                    cmd["helper_launch_canceled"]=True
                 if len(record["commands"]) > 20:
                     record["commands"].pop(0)
                     record["earlier_commands_omitted"] = True

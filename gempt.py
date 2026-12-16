@@ -342,7 +342,13 @@ class Project:
                     record["report_seq"] = result.lastrowid
                     if record.get("paged") and end!="failed":
                         conn.execute("INSERT INTO long_reports VALUES(?,?,?)",(result.lastrowid,task,report))
-                    blocked=(role=="work" and record.get("patch_failed") and
+                    # A model can return a normal review even when the OS never
+                    # started its shell. A subsequent successful command supersedes it.
+                    commands=record.get("commands") or []
+                    canceled=bool(commands and commands[-1].get("helper_launch_canceled"))
+                    if canceled:
+                        record["helper_launch_canceled"]=True
+                    blocked=(role=="work" and (record.get("patch_failed") or canceled) and
                              record.get("git_ok") and record.get("file_count")==0)
                     failed=bool(end=="failed" or blocked)
                     record["counted_as_failure"]=failed
@@ -398,7 +404,7 @@ def rpc(project,msg):
         version = args.get("protocolVersion")
         result = dict(protocolVersion=version if version in
                       ("2024-11-05","2025-03-26","2025-06-18","2025-11-25") else "2025-06-18",
-                      capabilities={"tools":{}},serverInfo={"name":getattr(project,"server_name","gempt"),"version":"0.6.7"})
+                      capabilities={"tools":{}},serverInfo={"name":getattr(project,"server_name","gempt"),"version":"0.6.8"})
     elif method=="ping":
         result = {}
     elif method=="tools/list":

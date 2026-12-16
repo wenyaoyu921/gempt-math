@@ -106,3 +106,12 @@ class SandboxCheck(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertIn("创建子目录",result["hints"][0])
         self.assertEqual(list(self.root.iterdir()),[folder])
+
+    def test_helper_cancellation_is_specific_and_redacted(self):
+        for marker in ("orchestrator_helper_launch_canceled",
+                       "ShellExecuteExW failed to launch setup helper: 1223"):
+            hints=check.hints("secret path "+marker)
+            self.assertEqual(hints,["沙箱设置助手启动已取消 (1223)"])
+        self.assertEqual(check.hints("unrelated 1223"),[])
+        self.assertNotIn("沙箱设置助手启动已取消 (1223)",
+                         check.hints("ShellExecuteExW failed to launch setup helper: 12230"))
