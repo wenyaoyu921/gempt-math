@@ -345,10 +345,11 @@ class Project:
                     # A model can return a normal review even when the OS never
                     # started its shell. A subsequent successful command supersedes it.
                     commands=record.get("commands") or []
-                    canceled=bool(commands and commands[-1].get("helper_launch_canceled"))
-                    if canceled:
-                        record["helper_launch_canceled"]=True
-                    blocked=(role=="work" and (record.get("patch_failed") or canceled) and
+                    helper_issue=next((k for k in ("helper_launch_canceled","helper_exit_nonzero")
+                                       if commands and commands[-1].get(k)),None)
+                    if helper_issue:
+                        record[helper_issue]=True
+                    blocked=(role=="work" and (record.get("patch_failed") or helper_issue) and
                              record.get("git_ok") and record.get("file_count")==0)
                     failed=bool(end=="failed" or blocked)
                     record["counted_as_failure"]=failed
@@ -404,7 +405,7 @@ def rpc(project,msg):
         version = args.get("protocolVersion")
         result = dict(protocolVersion=version if version in
                       ("2024-11-05","2025-03-26","2025-06-18","2025-11-25") else "2025-06-18",
-                      capabilities={"tools":{}},serverInfo={"name":getattr(project,"server_name","gempt"),"version":"0.6.8"})
+                      capabilities={"tools":{}},serverInfo={"name":getattr(project,"server_name","gempt"),"version":"0.6.9"})
     elif method=="ping":
         result = {}
     elif method=="tools/list":

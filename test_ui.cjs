@@ -50,11 +50,16 @@ assert.ok($("#edit").innerHTML.includes("确认设为可写"));
 assert.ok($("#edit").innerHTML.includes("1 项排队任务将失效"));
 assert.ok($("#edit").innerHTML.includes("C:/研究/&lt;script&gt;"));
 assert.ok(!$("#edit").innerHTML.includes("<script>"));
-state.meta.access="work";render();
+state.meta.access="work";
+state.last_write_check={at_utc:"2026-01-01 10:00:00",ok:true,tested_override:"mxc",
+   requested_folders:[".","src","test&code"],checks:[{folder:".",ok:true}]};
+render();
+assert.ok($("#content").innerHTML.includes("最近写入自检"));
 assert.ok($("#content").innerHTML.includes("恢复只读"));
 assert.ok($("#content").innerHTML.includes("写入自检"));
 checkSandbox();
 assert.ok($("#edit").innerHTML.includes('name="folders"'));
+assert.ok($("#edit").innerHTML.includes("test&amp;code"));
 assert.ok(!$("#edit").innerHTML.includes('name="mode"'));
 state.windows=true;
 checkSandbox();

@@ -53,6 +53,13 @@ def helper_launch_canceled(text):
                           text or "", re.I))
 
 
+def helper_exit_nonzero(text):
+    """Match a setup helper failure, not a generic shell exit status."""
+    return bool(re.search(r"\borchestrator_helper_exit_nonzero\b|"
+                          r"\bsetup helper exited with status\s+Some\(-?[1-9]\d*\)",
+                          text or "", re.I))
+
+
 def collect(record, stdout, stderr, code):
     record.update(exit_code=code, commands=[], errors=[], turn_completed=False)
     record["stderr_tail"] = redact((stderr or b"")[-4096:].decode("utf8","replace"),4096)
@@ -83,8 +90,11 @@ def collect(record, stdout, stderr, code):
                     output=redact(item.get("aggregated_output"),3000),
                     exit_code=item.get("exit_code"), status=item.get("status")))
                 cmd=record["commands"][-1]
-                if (cmd["status"]=="failed" or cmd["exit_code"] not in (None,0)) and helper_launch_canceled(cmd["output"]):
-                    cmd["helper_launch_canceled"]=True
+                if cmd["status"]=="failed" or cmd["exit_code"] not in (None,0):
+                    if helper_launch_canceled(cmd["output"]):
+                        cmd["helper_launch_canceled"]=True
+                    elif helper_exit_nonzero(cmd["output"]):
+                        cmd["helper_exit_nonzero"]=True
                 if len(record["commands"]) > 20:
                     record["commands"].pop(0)
                     record["earlier_commands_omitted"] = True

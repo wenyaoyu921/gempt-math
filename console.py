@@ -47,7 +47,7 @@ def snapshot(p,meta,task):
                 item["note"]=redact(item["note"],16000)
                 if audit:
                     item["audit"]={k:audit.get(k) for k in (
-                        "report_chars","paged","windows_sandbox","helper_launch_canceled","patch_failed","git_ok","file_count","role","effort","duration_ms","usage","usage_source","exit_code","turn_completed",
+                        "report_chars","paged","windows_sandbox","helper_launch_canceled","helper_exit_nonzero","patch_failed","git_ok","file_count","role","effort","duration_ms","usage","usage_source","exit_code","turn_completed",
                         "session_op","thread_id","turn_id","memory_ids","sandbox","estimated_usd","branch")}
                     item["audit"]["commands"]=[{k:c.get(k) for k in ("command","exit_code","status","later_patch")}
                                                for c in audit.get("commands",[])]
@@ -57,6 +57,7 @@ def snapshot(p,meta,task):
         return dict(meta=meta,models=models,overrides=overrides,queue=jobs,**ws.dispatch_status(db),notes=notes,
                     limits=limits,base_limits={k:p.cfg[k] for k in ws.DEFAULT_LIMITS},
                     windows=sandbox_check.WINDOWS,mxc=ws.use_mxc(db,meta["binding"]),
+                    last_write_check=ws.last_write_check(db,meta["binding"]),
                     usage=ws.usage(db,p.cfg),tasks=tasks,task=task,timeline=timeline,rounds=limits["rounds"])
 
 
@@ -100,6 +101,7 @@ def api(reg,cfg,args):
             validate()
             with p.db() as db:
                 original=ws.use_mxc(db,meta["binding"])
+                after_seq=db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0]
             target=original if mode=="current" else mode=="mxc"
             result=sandbox_check.diagnose(p.root,validate,selected,mxc=target)
             validate()
@@ -113,6 +115,8 @@ def api(reg,cfg,args):
                 if change:
                     ws.select_mxc(db,meta["binding"],target)
                 result.update(mxc=ws.use_mxc(db,meta["binding"]),tested_mxc=target)
+                ws.save_write_check(db,meta["binding"],after_seq,selected,result)
+                result["last_write_check"]=ws.last_write_check(db,meta["binding"])
             return result
         finally:
             PROBE_LOCK.release()

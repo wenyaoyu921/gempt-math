@@ -65,3 +65,9 @@ description: GemPT 项目创建、接入、定位与协作验收
 
 - 发现 orchestrator_helper_launch_canceled 或 ShellExecuteExW failed to launch setup helper: 1223 时，保留证据并停止重派。只能确定启动操作被取消，不能推断谁点了取消或弹窗超时。先对照 project_status.work_sandbox_override 与当轮 evidence.windows_sandbox、preflight、transport。没有覆盖项表示跟随 Codex，不能据此判断实际后端。若是 review，不要宣称模型没有启动。
 - 提醒用户仅在当前项目、当前分支运行「写入自检」。其他项目启用 MXC 不会带到这里。兼容设备上可由用户选择「全部通过后启用 MXC」，填入本次涉及的已有相对目录。已启用时保持当前 MXC 检查。不得要求用户无条件批准系统弹窗、修改权限或关闭隔离。自检成功且用户授权继续后再核查最新 seq 和暂停状态，review 用 work，不自动重派。
+
+## 核对沙箱设置助手故障后的自检结果
+
+- 对 orchestrator_helper_exit_nonzero 或 setup helper exited with status Some(1)，只能确定助手异常退出，不能推断用户取消、权限拒绝或特定目录故障。和启动取消一样，先停止重复派单，核查 evidence、当前项目和分支。
+- 重派前用 project_status 核对当前 binding 的 last_write_check。after_seq 是开始自检前的项目最新事件序号，应大于等于本次失败报告的 seq。检查 ok、checks 中涉及的目录、tested_override、work_sandbox_override。未执行的目录可能只出现在 requested_folders 中。若用户要用 MXC，测试和后续覆盖项都应为 mxc。仅有 work 权限、未暂停不代表通过了写入自检。
+- 没有记录不等于自检失败。旧版自检不会补录，已有用户提供的同项目、同分支、故障后成功自检结果也可用于核查。若自检过期、失败或用户指定的后端未生效，先说明具体不符项。不能替用户切换后端或授权。自检不等于工作验收或重派授权。

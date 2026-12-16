@@ -1,4 +1,5 @@
 """Local project controls. All durable state lives beside the task log."""
+import json
 import math
 import re
 
@@ -35,6 +36,8 @@ def setup(db):
     # Recovery must use the timeout in force at dispatch.
     db.execute("""CREATE TABLE IF NOT EXISTS run_timeouts(
         run_seq INTEGER PRIMARY KEY, seconds INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS write_checks(
+        binding TEXT PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP, summary TEXT NOT NULL)""")
 
 
 def limits(db,cfg):
@@ -71,6 +74,22 @@ def finish_dispatch(db,failed):
     if count>=FAILURE_LIMIT:
         pause(db,True)
     return count
+
+
+def save_write_check(db,binding,after_seq,selected,result):
+    # Keep only the latest check per binding and only relative, validated folder names.
+    summary=dict(after_seq=after_seq,ok=result["ok"],stage=result["stage"],
+                 tested_override="mxc" if result["tested_mxc"] else None,
+                 work_sandbox_override="mxc" if result["mxc"] else None,
+                 requested_folders=list(selected),hints=list(result["hints"]),
+                 checks=[dict(folder=r["folder"],ok=r["ok"]) for r in result.get("checks",[])])
+    db.execute("INSERT OR REPLACE INTO write_checks(binding,summary) VALUES(?,?)",
+               (binding,json.dumps(summary,ensure_ascii=False)))
+
+
+def last_write_check(db,binding):
+    row=db.execute("SELECT at,summary FROM write_checks WHERE binding=?",(binding,)).fetchone()
+    return dict(at_utc=row[0],**json.loads(row[1])) if row else None
 
 
 def use_mxc(db,binding):

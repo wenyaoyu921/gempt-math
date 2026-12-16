@@ -44,7 +44,7 @@ class Hub:
              "Use act/discuss for read-only GPT feedback. Delegate code and tests via act/work. "
              "Do not run shell commands or edit files yourself. For review-only requests, use read tools only.",
              {"query":STR},["query"]),
-        tool("project_status","Return path, Git branch, model settings and task counts for an exact project ID.",
+        tool("project_status","Return project path, branch, models, counts, limits, work_sandbox_override and last_write_check for the current binding. Check ok, after_seq and checked folders before repeating blocked work.",
              {"project":STR},["project"]),
         tool("list_sessions","GemPT native session metadata for this project and branch. "
              "Use select_project first. No transcript or model call.",
@@ -165,10 +165,12 @@ class Hub:
                     "Report generated on a different branch")
         if name=="project_status":
             with p.db() as db:
+                db.execute("BEGIN")
                 counts=dict(db.execute("""SELECT state,count(*) FROM events WHERE seq IN
                     (SELECT max(seq) FROM events GROUP BY task) GROUP BY state"""))
                 models,overrides=ws.models(db,self.cfg)
                 return dict(meta,counts=counts,models=models,overrides=overrides,
+                            last_write_check=ws.last_write_check(db,meta["binding"]),
                             work_sandbox_override="mxc" if ws.use_mxc(db,meta["binding"]) else None,
                             limits=ws.limits(db,self.cfg),**ws.dispatch_status(db),queued=db.execute("SELECT count(*) FROM pending").fetchone()[0],
                             usage=ws.usage(db,self.cfg))

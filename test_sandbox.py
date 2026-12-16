@@ -115,3 +115,9 @@ class SandboxCheck(unittest.TestCase):
         self.assertEqual(check.hints("unrelated 1223"),[])
         self.assertNotIn("沙箱设置助手启动已取消 (1223)",
                          check.hints("ShellExecuteExW failed to launch setup helper: 12230"))
+
+    def test_helper_nonzero_without_false_generic_exit(self):
+        for line in ("orchestrator_helper_exit_nonzero","setup helper exited with status Some(1)"):
+            self.assertEqual(check.hints(line),["沙箱设置助手异常退出"])
+        for line in ("exited with status Some(1)","setup helper exited with status Some(0)"):
+            self.assertFalse(check.hints(line))

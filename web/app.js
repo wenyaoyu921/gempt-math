@@ -99,9 +99,10 @@ function limitsEditor(){
 function home(){
  const s=state,m=s.meta,writable=m.access==="work";
  return `<div class="heading project-head"><div><div class="title"><h1>${esc(m.name)}</h1>${pill(writable?"可写":"只读",writable?"pending":"good")}
-   <span class="pill">${icons("branch",13)}${esc(m.branch)}</span>${s.mxc?pill("MXC","good"):""}${s.paused?pill("已暂停派发","paused"):""}</div><p>${esc(m.root)}</p></div>
+   <span class="pill">${icons("branch",13)}${esc(m.branch)}</span>${s.mxc?pill("MXC","good"):s.windows&&writable?pill("跟随 Codex",""):""}${s.paused?pill("已暂停派发","paused"):""}</div><p>${esc(m.root)}</p></div>
    <div class="actions"><button id="limits">派发设置</button>${writable?`<button id="sandbox">${icons("play",14)}写入自检</button>`:""}<button id="access" class="${writable?"":"primary"}" title="修改此项目的执行权限">${icons(writable?"lock":"unlock",16)}${writable?"恢复只读":"设为可写"}</button></div></div>
    <div class="limit-summary"><span>每个任务 <b>${s.limits.rounds} 轮</b></span><span>每日 <b>${s.limits.daily} 次</b></span><span>单次超时 <b>${durationLabel(s.limits.timeout)}</b></span><span>连续失败 <b>${s.consecutive_failures} / ${s.failure_limit}</b></span></div>
+   ${writable&&s.last_write_check?`<p class="check-summary">最近写入自检 · ${esc(s.last_write_check.at_utc)} UTC · ${s.last_write_check.tested_override==="mxc"?"MXC":"跟随 Codex"} · ${s.last_write_check.ok?"通过":"未通过"} · 已检查 ${s.last_write_check.checks.length} 个目录</p>`:""}
    ${routes()}<div class="grid"><section class="card"><div class="section"><h2>最近任务</h2>${link("tasks","查看全部")}</div><div class="list">${entries(s.tasks.slice(0,6))}</div></section>
    <div>${chart()}<section class="card"><div class="section"><h2>项目记忆</h2>${link("memory","管理")}</div>${s.notes.slice(0,2).map(n=>note(n,true)).join("")||empty("memory","暂无记忆","在这里确认要长期保留的项目经验。")}</section></div></div>`;
 }
@@ -110,6 +111,7 @@ function event(e){
   let audit="";
   if(a){
     const details=[a.branch,a.sandbox,a.windows_sandbox,a.session_op,a.duration_ms!=null?(a.duration_ms/1000).toFixed(1)+" s":null,a.usage?num(a.usage.total)+" Token":null].filter(Boolean);
+    if(a.helper_exit_nonzero)details.push("沙箱设置助手异常退出 · 请核对当前分支的写入自检");
     if(a.helper_launch_canceled)details.push("最后一条命令的沙箱设置助手启动已取消 · 请核对本项目的写入自检");
     if(a.patch_failed)details.push(a.git_ok&&a.file_count===0?"补丁失败 · Git 未发现文件变化":"有补丁失败 · 请核查最终文件与测试");
     const lines=[a.thread_id?"线程 "+a.thread_id:"",a.turn_id?"轮次 "+a.turn_id:"",
@@ -177,13 +179,14 @@ async function readReport(seq){
 }
 function checkSandbox(){
  const {project:id,binding,name,root}=state.meta;
+ const prior=(state.last_write_check?.requested_folders||[]).filter(p=>p!==".").join("\n");
  modal("检查写入沙箱",`<div class="access-target"><h3>${esc(name)}</h3><p>${esc(root)}</p></div>
   <p>检查根目录和下方指定目录。每处会创建、核对并清理随机临时文件和空文件夹。不会调用模型、修改已有文件或推进任务。</p>
   ${state.windows?`<label>Windows 沙箱 · ${esc(state.meta.branch)}
    <select name="mode"><option value="current">保持当前 · ${state.mxc?"MXC":"跟随 Codex"}</option>
    ${state.mxc?'<option value="default">恢复跟随 Codex，即使自检失败也恢复</option>':'<option value="mxc">全部通过后启用 MXC</option>'}</select></label>
    <small>只影响当前项目绑定和分支的后续 work，不修改 Codex 全局设置。MXC 需要兼容的 Windows 11。</small>`:""}
-  <label>可选子目录 · 每行一个，最多 6 个<textarea name="folders" rows="4" placeholder="src&#10;src/tests"></textarea></label>
+  <label>可选子目录 · 每行一个，最多 6 个<textarea name="folders" rows="4" placeholder="src&#10;src/tests">${esc(prior)}</textarea></label>
   <small>只填项目内已有的相对路径。留空仅检查根目录。</small>`,async data=>{
    const folders=data.folders.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
    if(locked||project()!==id||state?.meta.binding!==binding)return;
@@ -193,7 +196,10 @@ function checkSandbox(){
    $("#sandbox").textContent="检查中…";
    try{
     const result=await call({action:"sandbox_check",project:id,binding,folders,mode:data.mode||"current"});
-    if(state?.meta.binding===binding)state.mxc=result.mxc;
+    if(state?.meta.binding===binding){
+     state.mxc=result.mxc;
+     state.last_write_check=result.last_write_check;
+    }
     const stage={connect:"连接原生服务",process:"启动沙箱命令",file:"Python 文件读写与清理"}[result.stage];
     const modeNote=state.windows?`<p>本次测试 · ${result.tested_mxc?"MXC":"跟随 Codex"}<br>后续执行 · ${result.mxc?"MXC":"跟随 Codex"}</p>`:"";
     const message=result.ok?"所列目录的文件读写、创建文件夹和清理均成功。未调用模型。":

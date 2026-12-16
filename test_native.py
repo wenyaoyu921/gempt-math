@@ -96,7 +96,10 @@ for line in sys.stdin:
         usage(tid,30)
         item("agentMessage",text="interim",phase="commentary")
         send(id=rid,result={"turn":{"id":tid}})
-        if sandbox=="workspaceWrite" and mode in ("cancel_helper","cancel_then_success"):
+        if sandbox=="workspaceWrite" and mode=="helper_exit":
+            item("commandExecution",command="probe",status="failed",exitCode=-1,
+                 aggregatedOutput="orchestrator_helper_exit_nonzero: setup helper exited with status Some(1)")
+        elif sandbox=="workspaceWrite" and mode in ("cancel_helper","cancel_then_success"):
             for _ in range(2):
                 item("commandExecution",command="probe",status="failed",exitCode=-1,
                      aggregatedOutput="orchestrator_helper_launch_canceled: ShellExecuteExW failed to launch setup helper: 1223")
@@ -451,3 +454,43 @@ class NativeTest(unittest.TestCase):
         self.assertTrue(record["commands"][0]["helper_launch_canceled"])
         self.assertFalse(record.get("helper_launch_canceled"))
         self.assertFalse(record["counted_as_failure"])
+
+    def test_helper_exit_then_check_and_resume_on_same_binding(self):
+        def status():
+            return self.hub.dispatch("project_status",dict(project="demo"))
+        self.assertIsNone(status()["last_write_check"])
+        with patch("sandbox_check.WINDOWS",True):
+            with patch.dict(os.environ,GEMPT_TEST_MODE="helper_exit"):
+                row=self.act("work",session="native")
+            self.assertEqual(row["state"],"review")
+            self.assertEqual(row["consecutive_failures"],1)
+            evidence=self.p.evidence("test",row["seq"])
+            self.assertTrue(evidence["helper_exit_nonzero"])
+            self.assertNotIn("helper_launch_canceled",evidence)
+            args=dict(action="sandbox_check",project="demo",binding=self.reg.resolve("demo")["binding"],
+                      mode="mxc",folders=["src","tests"])
+            with patch.dict(os.environ,GEMPT_TEST_MODE="helper"):
+                console.api(self.reg,self.cfg,args)
+            bad=status()["last_write_check"]
+            self.assertFalse(bad["ok"])
+            self.assertEqual(bad["tested_override"],"mxc")
+            self.assertIsNone(bad["work_sandbox_override"])
+            self.assertEqual(bad["checks"],[])
+            self.assertEqual(bad["requested_folders"],[".","src","tests"])
+            ok=console.api(self.reg,self.cfg,args)
+            proof=status()["last_write_check"]
+            self.assertEqual(proof,ok["last_write_check"])
+            self.assertTrue(proof["ok"])
+            self.assertEqual(proof["after_seq"],row["seq"])
+            self.assertEqual(proof["work_sandbox_override"],"mxc")
+            self.assertEqual(len(proof["checks"]),3)
+            self.assertNotIn(str(self.root),json.dumps(proof,ensure_ascii=False))
+            self.assertEqual(status()["consecutive_failures"],1)
+            self.assertEqual(self.p.history("test")[-1]["seq"],row["seq"])
+            next_record=self.report("work")
+            self.assertEqual(next_record["thread_id"],evidence["thread_id"])
+            self.assertEqual(next_record["windows_sandbox"],"mxc")
+            self.assertLess(status()["last_write_check"]["after_seq"],next_record["report_seq"])
+            self.reg.change("demo","read-only")
+            self.reg.change("demo","work")
+            self.assertIsNone(status()["last_write_check"])

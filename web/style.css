@@ -90,3 +90,4 @@ dialog:has(#full-report){width:min(880px,94vw)}
 #reset-limits{margin-top:12px;font-size:13px;text-align:left}
 .pause-alert{background:#fff5e4;border:1px solid #f2d2a5;color:#834312;border-radius:12px;padding:14px 18px;margin-bottom:20px}
 .pause-alert p{color:inherit;margin:3px 0 0}
+.check-summary{margin:-5px 0 18px;font-size:13px;color:var(--sub)}
