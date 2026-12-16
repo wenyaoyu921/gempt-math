@@ -152,7 +152,7 @@ class Hub:
                     require(set(args)=={"id"},"Use one queue ID")
                     db.execute("BEGIN IMMEDIATE")
                     ws.control_job(db,args["id"],op,meta["binding"])
-                return dict(project=project,paused=ws.paused(db),items=ws.queued(db,meta["binding"]))
+                return dict(project=project,**ws.dispatch_status(db),items=ws.queued(db,meta["binding"]))
         if job is not None:
             args.pop("session",None)
             return dict(project=project,root=meta["root"],result=p.act(**args,job=job))
@@ -170,7 +170,7 @@ class Hub:
                 models,overrides=ws.models(db,self.cfg)
                 return dict(meta,counts=counts,models=models,overrides=overrides,
                             work_sandbox_override="mxc" if ws.use_mxc(db,meta["binding"]) else None,
-                            paused=ws.paused(db),queued=db.execute("SELECT count(*) FROM pending").fetchone()[0],
+                            limits=ws.limits(db,self.cfg),**ws.dispatch_status(db),queued=db.execute("SELECT count(*) FROM pending").fetchone()[0],
                             usage=ws.usage(db,self.cfg))
         return dict(project=project,root=meta["root"],result=call_local(p,name,args))
 

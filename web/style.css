@@ -82,3 +82,11 @@ dialog .actions{margin-top:20px;justify-content:end}
 dialog:has(#full-report){width:min(880px,94vw)}
 #full-report{white-space:pre-wrap;overflow-wrap:anywhere;max-height:60vh;overflow:auto;user-select:text;line-height:1.65}
 .probe-row{overflow-wrap:anywhere;padding:6px 0}
+
+.limit-summary{display:flex;flex-wrap:wrap;gap:6px 24px;margin:-9px 0 19px;color:var(--sub);font-size:13px}
+.limit-summary b{color:var(--dark);font-variant-numeric:tabular-nums}
+.limit-fields{margin:0 0 15px}
+.limit-fields label{display:grid;grid-template-columns:1fr 30%;align-items:center;gap:12px}
+#reset-limits{margin-top:12px;font-size:13px;text-align:left}
+.pause-alert{background:#fff5e4;border:1px solid #f2d2a5;color:#834312;border-radius:12px;padding:14px 18px;margin-bottom:20px}
+.pause-alert p{color:inherit;margin:3px 0 0}

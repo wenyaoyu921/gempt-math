@@ -68,7 +68,7 @@ class Client:
         self.timer.daemon=True
         self.timer.start()
         try:
-            self.request("initialize",dict(clientInfo=dict(name="gempt",version="0.6.6"),capabilities={}))
+            self.request("initialize",dict(clientInfo=dict(name="gempt",version="0.6.7"),capabilities={}))
             self.send(dict(method="initialized",params={}))
             return self
         except BaseException:

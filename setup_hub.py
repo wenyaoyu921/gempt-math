@@ -69,6 +69,7 @@ def install(base, remove=False, app=APP):
     # Versions before 0.6 used a CLI-only second rule. Match complete shipped texts, never prefixes.
     prior_versions = {
         COORDINATOR_V1,
+        "3e06fb2e8754144fccb5b164b9c7a6b4d657104a0b0469159899cdaae6416b64",  # 0.6.6
         "47b1cc2e3ca4c891f177e26c1e31e1f0bb38c7d0d90f255dc13169dc0cc5a056",  # 0.6.4 and 0.6.5
         "63ccd0e4dbb949379f8c642d649169c206a9a4b98f19082e4b71539a817fd0e4",  # 0.6.3
         "b7a27b39eeb0d2cab1a40ac69893837d199f2d03d1e38293ec43519ce5a6534d",  # 0.6.2

@@ -14,6 +14,10 @@ def check(ok, message):
         raise ValueError(message)
 
 
+DEFAULT_LIMITS = dict(rounds=50,daily=100,timeout=3600)
+FAILURE_LIMIT = 3
+
+
 def setup(db):
     # Additive upgrades: existing events and audit rows are never rewritten.
     db.execute("""CREATE TABLE IF NOT EXISTS memories(
@@ -28,6 +32,45 @@ def setup(db):
         paused INTEGER DEFAULT 0, at TEXT DEFAULT CURRENT_TIMESTAMP)""")
     db.execute("""CREATE TABLE IF NOT EXISTS controls(
         key TEXT PRIMARY KEY, value INTEGER NOT NULL)""")
+    # Recovery must use the timeout in force at dispatch.
+    db.execute("""CREATE TABLE IF NOT EXISTS run_timeouts(
+        run_seq INTEGER PRIMARY KEY, seconds INTEGER NOT NULL)""")
+
+
+def limits(db,cfg):
+    saved=dict(db.execute("SELECT key,value FROM controls WHERE key IN ('rounds','daily','timeout')"))
+    return {k:saved.get(k,cfg.get(k,default)) for k,default in DEFAULT_LIMITS.items()}
+
+
+def set_limits(db,values):
+    if values is None:
+        db.execute("DELETE FROM controls WHERE key IN ('rounds','daily','timeout')")
+        return
+    check(isinstance(values,dict) and values.keys()==DEFAULT_LIMITS.keys() and
+          all(type(x) is int and 1<=x<=2147483647 for x in values.values()),
+          "三个上限均须为正整数，超时以秒计，最大值为 2147483647")
+    db.executemany("INSERT OR REPLACE INTO controls VALUES(?,?)",values.items())
+
+
+def failures(db):
+    row=db.execute("SELECT value FROM controls WHERE key='failures'").fetchone()
+    return row[0] if row else 0
+
+
+def dispatch_status(db):
+    count=failures(db)
+    stopped=paused(db)
+    return dict(paused=stopped,consecutive_failures=count,failure_limit=FAILURE_LIMIT,
+                pause_reason=("failures" if count>=FAILURE_LIMIT else "manual") if stopped else None)
+
+
+def finish_dispatch(db,failed):
+    # Caller holds the same transaction as the terminal event. No replay at startup.
+    count=failures(db)+1 if failed else 0
+    db.execute("INSERT OR REPLACE INTO controls VALUES('failures',?)",(count,))
+    if count>=FAILURE_LIMIT:
+        pause(db,True)
+    return count
 
 
 def use_mxc(db,binding):
@@ -49,6 +92,8 @@ def paused(db):
 
 def pause(db, value):
     check(type(value) is bool, "Use true or false")
+    if not value and paused(db):
+        db.execute("DELETE FROM controls WHERE key='failures'")
     db.execute("INSERT OR REPLACE INTO controls VALUES('paused',?)", (int(value),))
 
 
@@ -200,7 +245,8 @@ def usage(db,cfg):
         (SELECT date(?,'-6 days') UNION ALL SELECT date(day,'+1 day') FROM dates WHERE day<?)
         SELECT day,count(e.seq) AS calls FROM dates LEFT JOIN events e
         ON date(e.at)=dates.day AND e.state='running' GROUP BY day ORDER BY day""",(today,today))]
-    return dict(day=today,limit=cfg["daily"],calls=used,remaining=max(0,cfg["daily"]-used),groups=groups,
+    daily=limits(db,cfg)["daily"]
+    return dict(day=today,limit=daily,calls=used,remaining=max(0,daily-used),groups=groups,
                 tokens=sum(g["tokens"] or 0 for g in groups),measured=sum(g["measured"] for g in groups),
                 estimated_usd=sum(g["usd"] or 0 for g in groups) if any(g["priced"] for g in groups) else None,
                 priced=sum(g["priced"] for g in groups),trend=trend)

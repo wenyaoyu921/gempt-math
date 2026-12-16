@@ -1,5 +1,6 @@
 """Exercise project controls with disposable Git roots. No real GPT calls."""
 from http.client import HTTPConnection
+import concurrent.futures
 import json
 from pathlib import Path
 import subprocess
@@ -327,3 +328,135 @@ class Controls(unittest.TestCase):
             finally:
                 server.shutdown()
                 worker.join(3)
+
+    def test_live_limits_across_queue_history_and_hub(self):
+        self.cfg["rounds"]=1
+        first=self.p.act("old",0,"math","old",False)
+        self.assertEqual(first["rounds_remaining"],0)
+        limits=dict(daily=2,rounds=50,timeout=3600)
+        snap=self.ui("limits",limits=limits)
+        self.assertEqual(snap["usage"]["remaining"],1)
+        self.assertEqual(self.p.history("old")[-1]["rounds_remaining"],49)
+        self.assertEqual(self.hub.dispatch("project_status",{"project":"alpha"})["limits"],limits)
+        self.assertEqual(self.hub.dispatch("project_status",{"project":"beta"})["limits"]["rounds"],1)
+        ident=self.add("old","math",first["seq"])
+        with patch.object(self.hub,"run",wraps=self.fake) as run:
+            self.queue("run",id=ident)
+            row=self.wait("old")
+            self.assertEqual(run.call_args.args[4],3600)
+        self.assertEqual(self.p.evidence("old",row["seq"])["limits"],limits)
+        with self.assertRaisesRegex(ValueError,"Daily"):
+            self.p.act("b",0,"math","quota",False)
+        self.assertEqual(self.ui()["usage"]["calls"],2)
+        self.ui("limits",limits=dict(limits,rounds=2,daily=100))
+        with self.assertRaisesRegex(ValueError,"Task limit"):
+            self.p.act("old",row["seq"],"math","quota",False)
+        self.assertEqual(self.ui("limits",limits=None)["limits"]["rounds"],1)
+        self.assertEqual(self.p.history("old")[-1]["rounds_remaining"],0)
+
+    def test_bad_and_stale_settings_are_atomic(self):
+        cfg=self.ui()["limits"]
+        for invalid in [dict(cfg,rounds=0),dict(cfg,timeout=-1),dict(cfg,daily=True),
+                        dict(cfg,timeout=5.5),{},dict(cfg,other=5),dict(cfg,daily=2**63)]:
+            with self.assertRaises(ValueError):
+                self.ui("limits",limits=invalid)
+        with self.assertRaises(ValueError):
+            self.ui("limits",limits=cfg,previous=dict(cfg,rounds=42))
+        with self.assertRaises(ValueError):
+            console.api(self.reg,self.cfg,dict(self.sel,action="limits",binding="old",limits=cfg))
+        self.assertEqual(self.ui()["limits"],cfg)
+        self.assertFalse(self.calls)
+
+    def test_automatic_pause_blocks_queue_until_explicit_resume(self):
+        ident=self.add("pending")
+        with patch.object(self.p,"run",side_effect=ValueError("offline")):
+            for n in range(1,4):
+                row=self.p.act(str(n),0,"math","test",False)
+                self.assertEqual(row["consecutive_failures"],n)
+                self.assertEqual(row["paused"],n==3)
+        self.assertEqual(self.ui()["pause_reason"],"failures")
+        self.assertTrue(self.queue()["paused"])
+        self.assertFalse(self.hub.dispatch("project_status",{"project":"beta"})["paused"])
+        reopened=Project(self.root,self.cfg,self.fake,self.reg.home)
+        with self.assertRaisesRegex(ValueError,"paused"):
+            reopened.act("3",row["seq"],"retry","test",False)
+        with self.assertRaisesRegex(ValueError,"paused"):
+            self.queue("run",id=ident)
+        self.assertEqual(self.queue()["items"][0]["id"],ident)
+        self.assertTrue(self.ui("limits",limits=dict(daily=100,rounds=50,timeout=3600))["paused"])
+        snap=self.ui("dispatch_pause",paused=False)
+        self.assertEqual(snap["consecutive_failures"],0)
+        self.assertFalse(self.calls)
+        self.assertEqual(snap["usage"]["calls"],3)
+        self.queue("run",id=ident)
+        self.assertEqual(self.wait("pending")["state"],"discussion")
+        self.assertEqual(len(self.calls),1)
+
+    def test_rejected_requests_do_not_count_and_success_resets(self):
+        with patch.object(self.p,"run",side_effect=ValueError("network")):
+            row=self.p.act("a",0,"math","test",False)
+            row=self.p.act("a",row["seq"],"retry","test",False)
+        with self.assertRaises(ValueError):
+            self.p.act("a",0,"retry","stale",False)
+        self.assertEqual(self.ui()["consecutive_failures"],2)
+        self.assertEqual(self.p.act("b",0,"math","ok",False)["consecutive_failures"],0)
+        self.assertFalse(self.ui()["paused"])
+
+    def test_review_with_failed_patch_and_no_artifacts_counts(self):
+        def blocked(*args):
+            args[-1].update(patch_failed=True)
+            return "Could not write"
+        with patch.object(self.p,"run",side_effect=blocked):
+            version=0
+            for _ in range(3):
+                row=self.p.act("code",version,"work","test",False)
+                self.assertEqual(row["state"],"review")
+                version=row["seq"]
+        self.assertEqual(row["pause_reason"],"failures")
+        self.assertEqual(self.p.evidence("code",version)["failure_streak"],3)
+
+    def test_timeout_pinned_and_late_worker_cannot_double_count(self):
+        entered=threading.Event()
+        gate=threading.Event()
+        def worker(*args):
+            entered.set()
+            gate.wait(10)
+            return "late"
+        self.ui("limits",limits=dict(rounds=50,daily=100,timeout=3600))
+        with patch.object(self.p,"run",side_effect=worker) as run:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                future=pool.submit(self.p.act,"slow",0,"math","run",False)
+                try:
+                    self.assertTrue(entered.wait(5))
+                    self.ui("limits",limits=dict(rounds=50,daily=100,timeout=1))
+                    with self.p.db() as db:
+                        db.execute("UPDATE events SET at=datetime('now','-200 seconds')")
+                    with self.assertRaisesRegex(ValueError,"Still running"):
+                        self.p.act("slow",1,"recover","check",False)
+                    with self.p.db() as db:
+                        db.execute("UPDATE events SET at=datetime('now','-4000 seconds')")
+                    self.p.act("slow",1,"recover","stopped",False)
+                finally:
+                    gate.set()
+                self.assertEqual(future.result()["action"],"recover")
+                self.assertEqual(run.call_args.args[4],3600)
+        self.assertEqual(self.ui()["consecutive_failures"],1)
+
+    def test_default_upgrade_preserves_crlf_bom_and_custom_settings(self):
+        from gempt import load_config
+        import contextlib
+        import io
+        path=self.root/"config.toml"
+        old=('math="mine"\r\nrounds = 6 # custom comment\r\ndaily=20\r\ntimeout = 600\r\n'
+             'chars=48000\r\n[prices.mine]\r\ninput=1\r\n').encode("utf-8-sig")
+        path.write_bytes(old.replace(b"daily=20",b"daily=30"))
+        launch.upgrade_limits(path)
+        self.assertEqual(load_config(path)["rounds"],6)
+        self.assertFalse(list(self.root.glob("*.bak")))
+        path.write_bytes(old)
+        with contextlib.redirect_stdout(io.StringIO()):
+            launch.upgrade_limits(path)
+            launch.upgrade_limits(path)
+        self.assertEqual([f.read_bytes() for f in self.root.glob("*.bak")],[old])
+        self.assertEqual(path.read_bytes(),old.replace(b"6 #",b"50 #").replace(b"=20",b"=100").replace(b"600",b"3600"))
+        self.assertEqual(load_config(path)["prices"]["mine"]["input"],1)

@@ -10,6 +10,8 @@ const document={
 const src=fs.readFileSync(__dirname+"/web/app.js","utf8");
 const test=`
 state={
+  limits:{rounds:50,daily:100,timeout:3600},base_limits:{rounds:50,daily:100,timeout:3600},rounds:50,
+  consecutive_failures:0,failure_limit:3,
   meta:{project:"demo",binding:"live",name:"工作区",root:"C:/lab",access:"read-only",branch:"main"},
   models:{math:"new-reason",work:"work-v2",discuss:"idea-v1"},overrides:["math"],
   tasks:[{task:"example",title:"<script>oops</script>",state:"discussion",at:"2026-01-01 01:00:00",turns:1}],
@@ -32,6 +34,14 @@ for(const [key,part] of Object.entries({home:"工作区",tasks:"执行证据",us
 }
 page="home";render();
 assert.ok($("#content").innerHTML.includes("设为可写"));
+assert.ok($("#content").innerHTML.includes("派发设置"));
+assert.ok($("#content").innerHTML.includes("60 分钟"));
+limitsEditor();
+assert.ok($("#edit").innerHTML.includes('name="timeout" value="60"'));
+state.pause_reason="failures";state.consecutive_failures=3;state.paused=true;render();
+assert.ok($("#content").innerHTML.includes("已连续失败 3 次"));
+assert.ok($("#pause").innerHTML.includes("恢复派发"));
+state.paused=false;state.pause_reason=null;state.consecutive_failures=0;render();
 assert.ok(!$("#content").innerHTML.includes("写入自检"));
 state.meta.root="C:/研究/<script>bad</script>";
 accessEditor();

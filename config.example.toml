@@ -6,9 +6,9 @@ math = "gpt-6.3-astra"
 math_effort = "high"
 work = "gpt-6.2-sol"
 work_effort = "medium"
-daily = 20
-rounds = 6
-timeout = 600
+daily = 100
+rounds = 50
+timeout = 3600
 chars = 48000
 
 # Optional USD per million tokens. Uncomment only with your own actual rates.

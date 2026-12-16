@@ -69,17 +69,39 @@ function chart(){
 }
 function entries(rows,selected){
   return rows.length?rows.map(t=>`<button data-task="${esc(t.task)}" class="entry ${selected&&state.task===t.task?'selected':''}">
-   <div class="grow"><b class="ellipsis">${esc(t.task)}</b><p class="ellipsis">${esc(t.title)}</p><small>${esc(taskTime(t))} · ${t.turns} 轮</small></div>${badge(t.state)}${icons("next",15)}</button>`).join(""):empty("tasks","暂无任务","在 Antigravity 中向 Gemini 提出第一项任务。");
+   <div class="grow"><b class="ellipsis">${esc(t.task)}</b><p class="ellipsis">${esc(t.title)}</p><small>${esc(taskTime(t))} · ${t.turns} / ${state.rounds} 轮</small></div>${badge(t.state)}${icons("next",15)}</button>`).join(""):empty("tasks","暂无任务","在 Antigravity 中向 Gemini 提出第一项任务。");
 }
 function note(n,compact=false){
   return `<div class="note"><div class="between"><div class="tags">${pill(kinds[n.kind])}${n.active?"":pill("待确认","pending")}</div><small>${esc(n.at.slice(5,10))}</small></div>
     <p>${esc(compact&&n.body.length>75?n.body.slice(0,75)+"…":n.body)}</p>${compact?"":`<div class="between"><small>${n.task?esc(n.task)+" · #"+n.seq:"本机录入"}</small><div class="actions">${n.active?"":`<button class="primary" data-approve="${n.id}">确认保留</button>`}<button data-delete="${n.id}" class="warn">删除</button></div></div>`}</div>`;
 }
+const durationLabel=seconds=>seconds%60===0?(seconds/60)+" 分钟":seconds+" 秒";
+function limitsEditor(){
+ const {limits,base_limits:base,meta}=state;
+ const unit=limits.timeout%60===0?60:1;
+ const input=(name,label,value,scale=1)=>`<label>${label}<input type="number" name="${name}" value="${value}" required min="1" max="${Math.floor(2147483647/scale)}" step="1"></label>`;
+ const save=values=>{
+  if(project()!==meta.project||state?.meta.binding!==meta.binding){toast("项目已改变，请重新选择");return}
+  change({action:"limits",limits:values,previous:limits});
+ };
+ modal("派发设置",`<div class="access-target"><h3>${esc(meta.name)}</h3><p>${esc(meta.root)}</p></div>
+  <div class="limit-fields">
+  ${input("rounds","每个任务最多派发（轮）",limits.rounds)}
+  ${input("daily","项目每日上限（次）",limits.daily)}
+  ${input("timeout","单次超时（"+(unit===60?"分钟":"秒")+"）",limits.timeout/unit,unit)}
+  </div>
+  <p>本项目所有分支共用。保存后下次派发生效，已用次数保留。每日按 UTC 计数。</p>
+  <p>连续失败 ${state.failure_limit} 次会暂停本项目。核查后可手动恢复。</p>
+  <button class="link" id="reset-limits" type="button">恢复配置文件设置 · ${base.rounds} 轮 / ${base.daily} 次 / ${durationLabel(base.timeout)}</button>`,
+  data=>save({rounds:Number(data.rounds),daily:Number(data.daily),timeout:Number(data.timeout)*unit}),"保存设置");
+ $("#reset-limits").onclick=()=>{$("#edit").close();save(null)};
+}
 function home(){
  const s=state,m=s.meta,writable=m.access==="work";
  return `<div class="heading project-head"><div><div class="title"><h1>${esc(m.name)}</h1>${pill(writable?"可写":"只读",writable?"pending":"good")}
    <span class="pill">${icons("branch",13)}${esc(m.branch)}</span>${s.mxc?pill("MXC","good"):""}${s.paused?pill("已暂停派发","paused"):""}</div><p>${esc(m.root)}</p></div>
-   <div class="actions">${writable?`<button id="sandbox">${icons("play",14)}写入自检</button>`:""}<button id="access" class="${writable?"":"primary"}" title="修改此项目的执行权限">${icons(writable?"lock":"unlock",16)}${writable?"恢复只读":"设为可写"}</button></div></div>
+   <div class="actions"><button id="limits">派发设置</button>${writable?`<button id="sandbox">${icons("play",14)}写入自检</button>`:""}<button id="access" class="${writable?"":"primary"}" title="修改此项目的执行权限">${icons(writable?"lock":"unlock",16)}${writable?"恢复只读":"设为可写"}</button></div></div>
+   <div class="limit-summary"><span>每个任务 <b>${s.limits.rounds} 轮</b></span><span>每日 <b>${s.limits.daily} 次</b></span><span>单次超时 <b>${durationLabel(s.limits.timeout)}</b></span><span>连续失败 <b>${s.consecutive_failures} / ${s.failure_limit}</b></span></div>
    ${routes()}<div class="grid"><section class="card"><div class="section"><h2>最近任务</h2>${link("tasks","查看全部")}</div><div class="list">${entries(s.tasks.slice(0,6))}</div></section>
    <div>${chart()}<section class="card"><div class="section"><h2>项目记忆</h2>${link("memory","管理")}</div>${s.notes.slice(0,2).map(n=>note(n,true)).join("")||empty("memory","暂无记忆","在这里确认要长期保留的项目经验。")}</section></div></div>`;
 }
@@ -113,9 +135,10 @@ function render(){
  <div id="rows">${s.notes.map(n=>note(n)).join("")||empty("memory","还没有已保存的记忆","手动添加，或让 Gemini 从指定的任务报告中提出候选。")}</div></div>`;
  if(page==="queue")body=head("工作队列",s.paused?"已暂停派发。运行中的轮次会继续完成。":"每次只启动一个就绪项。由 Gemini 在获准后调用 queue run，恢复排队不会启动模型。")+
  `<div class="card"><div class="section"><h2>等待派发 · ${s.queue.length}</h2>${pill(s.paused?"派发暂停":"允许派发",s.paused?"paused":"good")}</div>${s.queue.map(j=>`<div class="note"><div class="title"><b>#${j.id} ${esc(j.task)}</b>${pill(j.stale?"绑定已失效":j.paused?"暂停":"就绪",j.stale?"bad":j.paused?"paused":"good")}</div><p>${esc(j.summary)}</p><div class="between"><small>${roles[j.role]} · ${esc(j.model)} · ${esc(when(j.at))}</small><div class="actions">${j.stale?"":`<button data-job="${j.id}" data-op="${j.paused?"resume":"pause"}">${j.paused?"恢复":"暂停"}</button>`}<button class="warn" data-job="${j.id}" data-op="cancel">取消</button></div></div></div>`).join("")||empty("queue","队列为空","可告诉 Gemini 将下一项工作加入队列，先不启动。")}</div><div class="card"><h2>正在运行</h2><div class="list">${s.tasks.some(t=>t.state==="running")?entries(s.tasks.filter(t=>t.state==="running")):empty("play","没有运行中的任务","暂停不强制终止进程，也不会回滚文件。")}</div></div>`;
- if(page==="usage")body=head("调用统计",u.day+" · 按 UTC 自然日统计本项目派发，包含失败轮次。")+
+ if(page==="usage")body=head("调用统计",u.day+" · 按 UTC 自然日统计本项目派发，包含失败轮次。",'<button id="limits">派发设置</button>')+
  `<div class="metrics">${[["已派发 / 每日上限",u.calls+" / "+u.limit],["报告了 Token 的轮次",u.measured+" / "+u.calls],["可估算成本的轮次",u.priced+" / "+u.calls]].map(x=>`<div class="card"><p>${x[0]}</p><div class="big">${x[1]}</div></div>`).join("")}</div>
  <div class="grid"><section class="card"><h2>按模型统计</h2><table><thead><tr><th>角色</th><th>模型</th><th>调用</th><th>Token</th></tr></thead><tbody>${u.groups.map(g=>`<tr><td>${esc(roles[g.action]||g.action)}</td><td>${esc(g.model)}</td><td>${g.calls}</td><td>${g.measured?num(g.tokens):"—"}</td></tr>`).join("")}</tbody></table><div class="note"><h3>${u.estimated_usd===null?"未估算费用":"已计价部分约 $"+u.estimated_usd.toFixed(5)}</h3><p>只统计已回报用量。原生会话按本轮增量估算。可在配置中填写参考单价，金额不代表订阅账单或账号剩余额度。</p></div></section>${chart()}</div>`;
+ if(s.pause_reason==="failures")body=`<div role="status" class="pause-alert"><strong>已连续失败 ${s.consecutive_failures} 次，本项目已暂停派发</strong><p>在任务记录中核查最近的执行证据。解决问题后，点击右上角「恢复派发」。队列不会自动启动。</p></div>`+body;
  $("#content").innerHTML=body;
 }
 
@@ -281,13 +304,14 @@ $("#exit").onclick=()=>{
   }catch(e){locked=false;toast(e.message)}
  },"确认退出");
 };
-$("#pause").onclick=()=>modal(state.paused?"恢复派发":"暂停派发","<p>此设置作用于当前项目。运行中的轮次会继续完成。恢复后不会自动调用模型。</p>",()=>change({action:"dispatch_pause",paused:!state.paused}),"确认");
+$("#pause").onclick=()=>modal(state.paused?"恢复派发":"暂停派发","<p>此设置作用于当前项目。运行中的轮次会继续完成。恢复会将连续失败次数清零，保留已用额度，不会自动调用模型。</p>",()=>change({action:"dispatch_pause",paused:!state.paused}),"确认");
 document.addEventListener("input",e=>{if(["filter","kind"].includes(e.target.id))filter()});
 document.addEventListener("click",e=>{
  const b=e.target.closest("button");if(!b||!state||locked)return;
  const d=b.dataset;
  if(d.page||d.task){page=d.page||"tasks";task=d.task||null;nav();if(page==="tasks"){refresh(true)}else{render();refresh(true)}return}
  if(d.report){readReport(Number(d.report));return}
+ if(b.id==="limits"){limitsEditor();return}
  if(b.id==="sandbox"){checkSandbox();return}
  if(b.id==="access"){accessEditor();return}
  if(d.route)modelEditor(d.route);

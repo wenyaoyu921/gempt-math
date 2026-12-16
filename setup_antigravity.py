@@ -102,7 +102,8 @@ def setup(root, app=APP):
     defaults = (app/"config.example.toml").read_bytes()
     baseline = tomllib.loads(defaults.decode("utf-8-sig"))
     legacy = {key:value for key,value in baseline.items() if not key.endswith("_effort")}
-    legacy.update(math="", work="")
+    # Historical empty model template used the original dispatch limits.
+    legacy.update(math="", work="",daily=20,rounds=6,timeout=600)
     if values == legacy and not any(line.strip().startswith("#") and
             not line.startswith("# Fill exact model IDs") for line in data.decode("utf-8-sig").splitlines()):
         data, values = defaults, baseline

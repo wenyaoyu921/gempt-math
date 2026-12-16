@@ -211,8 +211,9 @@ class Project:
                     rows.append(item)
                 if rows and "rounds" in self.cfg:
                     used=sum(r["state"]=="running" for r in rows)
-                    rows[-1].update(rounds_used=used,rounds_limit=self.cfg["rounds"],
-                                    rounds_remaining=max(0,self.cfg["rounds"]-used))
+                    cap=ws.limits(db,self.cfg)["rounds"]
+                    rows[-1].update(rounds_used=used,rounds_limit=cap,
+                                    rounds_remaining=max(0,cap-used),**ws.dispatch_status(db))
                 return rows
             return [dict(r) for r in db.execute("""SELECT seq,task,state,model,at,
                 substr(note,1,160) AS summary FROM events WHERE seq IN
@@ -253,8 +254,11 @@ class Project:
                     audit.verify(self.root,self.evidence(task,version),command_index,artifact)
                     note += f" [report={version}, command={command_index}, file={artifact}]"
                 if action=="recover":
-                    require(db.execute("SELECT unixepoch()-unixepoch(at) FROM events WHERE seq=?",
-                            (version,)).fetchone()[0] > self.cfg["timeout"]+30, "Still running")
+                    elapsed,seconds=db.execute("""SELECT unixepoch()-unixepoch(e.at),t.seconds
+                        FROM events e LEFT JOIN run_timeouts t ON t.run_seq=e.seq WHERE e.seq=?""",
+                        (version,)).fetchone()
+                    require(elapsed > (seconds or self.cfg["timeout"])+30, "Still running")
+                    ws.finish_dispatch(db,True)
                 db.execute("INSERT INTO events(task,action,note,state) VALUES(?,?,?,?)",
                            (task,action,note,end))
                 return {"task":task,"state":end}
@@ -262,7 +266,10 @@ class Project:
                     if action=="retry" else action)
             require(role != "work" or self.cfg.get("allow_work",True),
                     "This registration is read-only. Cannot run work.")
-            require(not ws.paused(db), "Project dispatch paused in console")
+            if ws.paused(db):
+                reason=" after consecutive failures" if ws.failures(db)>=ws.FAILURE_LIMIT else ""
+                raise ValueError("Project dispatch paused"+reason+". Inspect evidence and resume in console.")
+            limits=ws.limits(db,self.cfg)
             model, effort = role_settings(ws.models(db,self.cfg)[0],role)
             if job is not None:
                 ws.claim(db,job,model,effort)
@@ -271,8 +278,8 @@ class Project:
             require(isinstance(model,str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*",model), "Configure model ID")
             used = db.execute("""SELECT count(*) FROM events WHERE state='running'
                                AND date(at)=date('now')""").fetchone()[0]
-            require(used < self.cfg["daily"],"Daily call limit (UTC)")
-            require(sum(r["state"]=="running" for r in rows)<self.cfg["rounds"],"Task limit")
+            require(used < limits["daily"],"Daily call limit (UTC)")
+            require(sum(r["state"]=="running" for r in rows)<limits["rounds"],"Task limit")
             require(not db.execute("""SELECT 1 FROM events WHERE state='running' AND
                 seq IN (SELECT max(seq) FROM events GROUP BY task)""").fetchone(),"Workspace busy")
             # Do not bias proposals with unrelated decisions. Keep the current task's constraints.
@@ -303,16 +310,17 @@ class Project:
             prompt = make_prompt(brief,context,self.cfg["chars"])
             seq = db.execute("INSERT INTO events(task,action,note,state,model) VALUES(?,?,?,'running',?)",
                              (task,role,note,model)).lastrowid
+            db.execute("INSERT INTO run_timeouts VALUES(?,?)",(seq,limits["timeout"]))
         def worker():
             start=time.monotonic()
-            record = dict(task=task,run_seq=seq,role=role,model=model,effort=effort,
+            record = dict(task=task,run_seq=seq,role=role,model=model,effort=effort,limits=limits,
                           memory_ids=[n["id"] for n in confirmed])
             if job is not None:
                 record["queue_id"]=job["id"]
             try:
                 before = audit.get_git_status_map(str(self.root)) if role == "work" else None
                 try:
-                    report = self.run(self.root,model,role,prompt,self.cfg["timeout"],effort,record)
+                    report = self.run(self.root,model,role,prompt,limits["timeout"],effort,record)
                 finally:
                     if role == "work":
                         audit.finish(self.root,before,record)
@@ -334,6 +342,11 @@ class Project:
                     record["report_seq"] = result.lastrowid
                     if record.get("paged") and end!="failed":
                         conn.execute("INSERT INTO long_reports VALUES(?,?,?)",(result.lastrowid,task,report))
+                    blocked=(role=="work" and record.get("patch_failed") and
+                             record.get("git_ok") and record.get("file_count")==0)
+                    failed=bool(end=="failed" or blocked)
+                    record["counted_as_failure"]=failed
+                    record["failure_streak"]=ws.finish_dispatch(conn,failed)
                     conn.execute("INSERT INTO audits VALUES(?,?,?)",(result.lastrowid,task,dump(record)))
         if background:
             threading.Thread(target=worker).start()
@@ -385,7 +398,7 @@ def rpc(project,msg):
         version = args.get("protocolVersion")
         result = dict(protocolVersion=version if version in
                       ("2024-11-05","2025-03-26","2025-06-18","2025-11-25") else "2025-06-18",
-                      capabilities={"tools":{}},serverInfo={"name":getattr(project,"server_name","gempt"),"version":"0.6.6"})
+                      capabilities={"tools":{}},serverInfo={"name":getattr(project,"server_name","gempt"),"version":"0.6.7"})
     elif method=="ping":
         result = {}
     elif method=="tools/list":

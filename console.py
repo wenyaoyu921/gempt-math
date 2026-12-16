@@ -53,9 +53,11 @@ def snapshot(p,meta,task):
                                                for c in audit.get("commands",[])]
                     item["audit"]["files"]=[{k:f.get(k) for k in ("path","sha256")} for f in audit.get("files",[])]
                 timeline.append(item)
-        return dict(meta=meta,models=models,overrides=overrides,queue=jobs,paused=ws.paused(db),notes=notes,
+        limits=ws.limits(db,p.cfg)
+        return dict(meta=meta,models=models,overrides=overrides,queue=jobs,**ws.dispatch_status(db),notes=notes,
+                    limits=limits,base_limits={k:p.cfg[k] for k in ws.DEFAULT_LIMITS},
                     windows=sandbox_check.WINDOWS,mxc=ws.use_mxc(db,meta["binding"]),
-                    usage=ws.usage(db,p.cfg),tasks=tasks,task=task,timeline=timeline,rounds=p.cfg["rounds"])
+                    usage=ws.usage(db,p.cfg),tasks=tasks,task=task,timeline=timeline,rounds=limits["rounds"])
 
 
 def api(reg,cfg,args):
@@ -118,7 +120,13 @@ def api(reg,cfg,args):
         require(meta["binding"]==args.get("binding"),"项目或分支已变更，请刷新")
         with p.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            if action=="route":
+            if action=="limits":
+                require("limits" in args and set(args)<={"action","project","binding","task","limits","previous"},
+                        "请提供当前项目的派发设置")
+                if "previous" in args:
+                    require(args["previous"]==ws.limits(db,cfg),"限额已变动，请刷新后重新设置")
+                ws.set_limits(db,args["limits"])
+            elif action=="route":
                 require("model" in args,"Missing model")
                 ws.set_route(db,args.get("role"),args["model"],args.get("effort",""))
             elif action=="add":

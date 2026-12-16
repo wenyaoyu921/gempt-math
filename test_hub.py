@@ -219,7 +219,7 @@ class InstallerTest(unittest.TestCase):
 
     def test_zero_bytes_and_repeat(self):
         self.cfg.touch()
-        self.assertIn("0.6.6, 12 tools, act.session, discuss",self.setup_hub())
+        self.assertIn("0.6.7, 12 tools, act.session, discuss",self.setup_hub())
         self.assertIn("gempt-deliberate",self.skill.read_text(encoding="utf8"))
         self.assertNotIn("Updated:",self.setup_hub())
         self.assertEqual(len(list(self.base.glob("*.bak"))),1)

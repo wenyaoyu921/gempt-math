@@ -55,6 +55,31 @@ def update():
     print("Preview:",old[:8],"->",new[:8],flush=True)
 
 
+def upgrade_limits(path):
+    """Back up and edit just the original three template settings, preserving other TOML."""
+    import re
+    import tomllib
+    from setup_antigravity import read,write
+    from workspace import DEFAULT_LIMITS
+    old=read(path)
+    if not old:
+        return
+    values=tomllib.loads(old.decode("utf-8-sig"))
+    legacy=dict(rounds=6,daily=20,timeout=600)
+    if any(values.get(k)!=v for k,v in legacy.items()):
+        return
+    data=old.decode("utf-8-sig")
+    for key,value in legacy.items():
+        pattern=rf"(?m)^([ \t]*{key}[ \t]*=[ \t]*){value}(?=[ \t]*(?:#.*)?\r?$)"
+        data,count=re.subn(pattern,lambda m:m[1]+str(DEFAULT_LIMITS[key]),data)
+        if count!=1:
+            return
+    if tomllib.loads(data)!={**values,**DEFAULT_LIMITS}:
+        return
+    write(path,old,data.encode("utf-8-sig" if old.startswith(bytes.fromhex("efbbbf")) else "utf-8"))
+    print("Updated legacy dispatch defaults: 50 rounds per task, 100 per UTC day, 3600s per run.")
+
+
 def prepare(project,install):
     from gempt import load_config
     from setup_hub import install as install_hub, probe
@@ -81,6 +106,7 @@ def prepare(project,install):
             with cfg.open("xb") as f:
                 f.write(source.read_bytes())
         install_hub(Path.home()/".gemini"/"config")
+        upgrade_limits(cfg)
         if sys.platform == "win32":
             import desktop
             try:
