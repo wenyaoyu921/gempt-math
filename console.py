@@ -57,6 +57,8 @@ def snapshot(p,meta,task):
         return dict(meta=meta,models=models,overrides=overrides,queue=jobs,**ws.dispatch_status(db),notes=notes,
                     limits=limits,base_limits={k:p.cfg[k] for k in ws.DEFAULT_LIMITS},
                     windows=sandbox_check.WINDOWS,mxc=ws.use_mxc(db,meta["binding"]),
+                    read_mxc=ws.use_mxc(db,meta["binding"],read=True),
+                    last_read_check=ws.last_read_check(db,meta["binding"]),
                     last_write_check=ws.last_write_check(db,meta["binding"]),
                     usage=ws.usage(db,p.cfg),tasks=tasks,task=task,timeline=timeline,rounds=limits["rounds"])
 
@@ -81,13 +83,16 @@ def api(reg,cfg,args):
         require(meta["binding"]==args.get("binding"),"项目或分支已变更，请刷新")
         text=p.report_text(task,args.get("report_seq"))
         return dict(text=redact(text,len(text)),chars=len(text))
-    if action=="sandbox_check":
+    if action in ("sandbox_check","read_check"):
+        read=action=="read_check"
+        require(not read or "folders" not in args,"只读自检不接受目录参数")
         require(set(args)-{"folders","mode"}=={"action","project","binding"},"无效的自检参数")
         mode=args.get("mode","current")
         require(mode=="current" or (sandbox_check.WINDOWS and mode in ("mxc","default")),
                 "无效的 Windows 沙箱选择")
         selected=sandbox_check.folders(args.get("folders",[]))
-        require(meta["access"]=="work" and args["binding"]==meta["binding"],"需要可写项目，请刷新权限")
+        require(args["binding"]==meta["binding"],"项目或分支已变更，请刷新")
+        require(read or meta["access"]=="work","需要可写项目，请刷新权限")
         def idle(db):
             busy=db.execute("""SELECT 1 FROM events WHERE state='running' AND seq IN
                 (SELECT max(seq) FROM events GROUP BY task) LIMIT 1""").fetchone()
@@ -100,10 +105,10 @@ def api(reg,cfg,args):
         try:
             validate()
             with p.db() as db:
-                original=ws.use_mxc(db,meta["binding"])
+                original=ws.use_mxc(db,meta["binding"],read=read)
                 after_seq=db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0]
             target=original if mode=="current" else mode=="mxc"
-            result=sandbox_check.diagnose(p.root,validate,selected,mxc=target)
+            result=sandbox_check.diagnose(p.root,validate,selected,mxc=target,read=read)
             validate()
             # Explicit opt-in requires all probes to pass. Always permit removing
             # the override, even if the user's configured backend cannot write.
@@ -111,12 +116,16 @@ def api(reg,cfg,args):
             with p.db() as db:
                 db.execute("BEGIN IMMEDIATE")
                 idle(db)
-                require(ws.use_mxc(db,meta["binding"])==original,"沙箱设置已变更，请刷新")
+                require(ws.use_mxc(db,meta["binding"],read=read)==original,"沙箱设置已变更，请刷新")
                 if change:
-                    ws.select_mxc(db,meta["binding"],target)
-                result.update(mxc=ws.use_mxc(db,meta["binding"]),tested_mxc=target)
-                ws.save_write_check(db,meta["binding"],after_seq,selected,result)
-                result["last_write_check"]=ws.last_write_check(db,meta["binding"])
+                    ws.select_mxc(db,meta["binding"],target,read=read)
+                result.update(mxc=ws.use_mxc(db,meta["binding"],read=read),tested_mxc=target)
+                if read:
+                    ws.save_read_check(db,meta["binding"],after_seq,result)
+                    result["last_read_check"]=ws.last_read_check(db,meta["binding"])
+                else:
+                    ws.save_write_check(db,meta["binding"],after_seq,selected,result)
+                    result["last_write_check"]=ws.last_write_check(db,meta["binding"])
             return result
         finally:
             PROBE_LOCK.release()

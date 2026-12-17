@@ -56,7 +56,7 @@ def hints(text):
     if helper_exit_nonzero(text):
         found.append("沙箱设置助手异常退出")
     for line in text.casefold().splitlines():
-        if not re.search(r"fail|denied|拒绝访问|os error|errors=\[.+\]|exception",line):
+        if not re.search(r"fail|denied|拒绝访问|setup refresh had errors|os error|errors=\[.+\]|exception",line):
             continue
         line=line.replace(chr(92),"/")
         kind=next((label for key,label in (
@@ -159,7 +159,9 @@ print(token)
 """
 
 
-def probe(client,write=False,folder="."):
+def probe(client,write=False,folder=".",*,read=False):
+    if read and (write or folder!="."):
+        raise ValueError("Read-only probe only supports a fixed startup command")
     if write and folder!=".":
         folder=folders([folder])[1]
     token=secrets.token_hex(16)
@@ -171,7 +173,7 @@ def probe(client,write=False,folder="."):
             exe=exe.with_name("python.exe")
         command=[str(exe),"-I","-S","-B","-c",PROBE,str(client.root),folder,token] if write else ping_command(token)
         result=client.request("command/exec",dict(command=command,cwd=str(client.root),
-                              sandboxPolicy=policy("work"),timeoutMs=20000))
+                              sandboxPolicy=policy("discuss" if read else "work"),timeoutMs=20000))
         if result.get("exitCode")!=0 or result.get("stdout","").strip()!=token:
             marker=re.fullmatch(r"GEMPT:(path|create|verify|mkdir|cleanup):(\d{1,5})",
                                 result.get("stdout","").strip())
@@ -187,14 +189,14 @@ def probe(client,write=False,folder="."):
         return failure(stage,exc,before)
 
 
-def diagnose(root,validate,selected=(".",),*,mxc=False):
+def diagnose(root,validate,selected=(".",),*,mxc=False,read=False):
     import native
     before=logs()
     try:
         with native.isolated(root,60,mxc=mxc) as client:
             validate()
-            result=probe(client)
-            if not result["ok"]:
+            result=probe(client,read=read)
+            if read or not result["ok"]:
                 return result
             checks=[]
             for folder in selected:
@@ -207,12 +209,13 @@ def diagnose(root,validate,selected=(".",),*,mxc=False):
         return failure("connect",exc,before)
 
 
-def guard(client,record):
-    """Windows-only startup gate for native work. Never used for discussion or math."""
+def guard(client,record,*,read=False):
+    """Use the same policy as the upcoming native turn."""
     if not WINDOWS:
         return
-    result=probe(client)
+    result=probe(client,read=read)
     record["preflight"]=result
     if not result["ok"]:
         detail="、".join(result["hints"]) or "未取得具体错误码"
-        raise ValueError("原生写入沙箱启动检查失败，未发送模型任务。请在项目总览运行写入自检。"+detail)
+        kind="只读" if read else "写入"
+        raise ValueError(f"原生{kind}沙箱启动检查失败，未发送模型任务。请在项目总览运行{kind}自检。"+detail)

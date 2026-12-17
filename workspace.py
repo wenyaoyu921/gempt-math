@@ -36,6 +36,8 @@ def setup(db):
     # Recovery must use the timeout in force at dispatch.
     db.execute("""CREATE TABLE IF NOT EXISTS run_timeouts(
         run_seq INTEGER PRIMARY KEY, seconds INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS read_checks(
+        binding TEXT PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP, summary TEXT NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS write_checks(
         binding TEXT PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP, summary TEXT NOT NULL)""")
 
@@ -92,13 +94,31 @@ def last_write_check(db,binding):
     return dict(at_utc=row[0],**json.loads(row[1])) if row else None
 
 
-def use_mxc(db,binding):
+def save_read_check(db,binding,after_seq,result):
+    summary=dict(after_seq=after_seq,ok=result["ok"],stage=result["stage"],
+                 tested_override="mxc" if result["tested_mxc"] else None,
+                 read_sandbox_override="mxc" if result["mxc"] else None,
+                 hints=list(result["hints"]))
+    db.execute("INSERT OR REPLACE INTO read_checks(binding,summary) VALUES(?,?)",
+               (binding,json.dumps(summary,ensure_ascii=False)))
+
+
+def last_read_check(db,binding):
+    row=db.execute("SELECT at,summary FROM read_checks WHERE binding=?",(binding,)).fetchone()
+    return dict(at_utc=row[0],**json.loads(row[1])) if row else None
+
+
+def backend_key(binding,read):
+    return ("windows_read_mxc:" if read else "windows_mxc:")+binding
+
+
+def use_mxc(db,binding,*,read=False):
     return bool(db.execute("SELECT 1 FROM controls WHERE key=? AND value=1",
-                           ("windows_mxc:"+binding,)).fetchone())
+                           (backend_key(binding,read),)).fetchone())
 
 
-def select_mxc(db,binding,enabled):
-    key="windows_mxc:"+binding
+def select_mxc(db,binding,enabled,*,read=False):
+    key=backend_key(binding,read)
     if enabled:
         db.execute("INSERT OR REPLACE INTO controls VALUES(?,1)",(key,))
     else:

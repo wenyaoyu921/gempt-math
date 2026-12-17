@@ -39,7 +39,13 @@ for line in sys.stdin:
         out={"config":{}}
     elif method=="command/exec":
         policy=a["sandboxPolicy"]
-        assert policy["type"]=="workspaceWrite" and not policy["networkAccess"] and not policy["writableRoots"]
+        if policy["type"]=="readOnly":
+            assert policy=={"type":"readOnly","networkAccess":False}
+            assert "echo" in a["command"] or "/bin/echo" in a["command"]
+            assert "-I" not in a["command"]
+        else:
+            assert policy["type"]=="workspaceWrite" and not policy["networkAccess"] and not policy["writableRoots"]
+            assert mode!="require_read"
         assert pathlib.Path(a["cwd"]).samefile(".")
         if mode=="helper":
             send(id=rid,error=dict(message="helper_unknown_error: setup refresh had errors",code=-1))
@@ -351,6 +357,84 @@ class NativeTest(unittest.TestCase):
         self.assertEqual(self.p.history(),[])
         self.assertFalse(self.store.exists())
         self.assertFalse(self.store.with_suffix(".sent").exists())
+
+    def read_check(self,**args):
+        return console.api(self.reg,self.cfg,dict(dict(action="read_check",project="demo",
+            binding=self.reg.resolve("demo")["binding"]),**args))
+
+    def status(self):
+        return self.hub.dispatch("project_status",dict(project="demo"))
+
+    def test_read_only_registration_fixed_check_and_separate_overrides(self):
+        self.reg.change("demo","read-only")
+        with patch("sandbox_check.WINDOWS",True),patch.dict(os.environ,GEMPT_TEST_MODE="require_read"):
+            for bad in (dict(folders=[]),dict(command=["echo"]),dict(binding="wrong"),dict(mode="no")):
+                with self.assertRaises(ValueError):
+                    self.read_check(**bad)
+            result=self.read_check(mode="mxc")
+            self.assertTrue(result["ok"] and result["mxc"])
+            self.assertNotIn("checks",result)
+            self.assertFalse(self.store.exists())
+            self.assertEqual(self.p.history(),[])
+            status=self.status()
+            self.assertEqual(status["access"],"read-only")
+            self.assertIsNone(status["work_sandbox_override"])
+            self.assertIsNone(status["last_write_check"])
+            self.assertEqual(status["read_sandbox_override"],"mxc")
+            self.assertEqual(status["last_read_check"]["after_seq"],0)
+            self.assertEqual(status["last_read_check"]["tested_override"],"mxc")
+            self.assertTrue(self.read_check()["tested_mxc"])
+            self.assertFalse(self.read_check(mode="default")["mxc"])
+            self.assertIsNone(self.status()["read_sandbox_override"])
+
+    def test_read_failure_before_turn_then_resume(self):
+        with patch("sandbox_check.WINDOWS",True):
+            with patch.dict(os.environ,GEMPT_TEST_MODE="helper"):
+                self.assertFalse(self.read_check(mode="mxc")["mxc"])
+                self.assertIsNone(self.status()["read_sandbox_override"])
+                self.assertIn("沙箱初始化",self.status()["last_read_check"]["hints"])
+            self.assertTrue(self.read_check(mode="mxc")["ok"])
+            with patch.dict(os.environ,GEMPT_TEST_MODE="helper"):
+                row=self.act("math",session="native")
+                self.assertEqual(row["state"],"failed")
+                self.assertIn("只读自检",row["note"])
+                self.assertFalse(self.store.with_suffix(".sent").exists())
+                blocked=self.p.evidence("test",row["seq"])
+                self.assertFalse(blocked["preflight"]["ok"])
+            self.assertEqual(self.read_check()["last_read_check"]["after_seq"],row["seq"])
+            resumed=self.report("retry")
+            self.assertEqual(resumed["thread_id"],blocked["thread_id"])
+            self.assertEqual(resumed["sandbox"],"read-only")
+            self.assertTrue(resumed["preflight"]["ok"])
+
+    def test_native_read_backend_scope(self):
+        with patch("sandbox_check.WINDOWS",True):
+            self.assertTrue(self.read_check(mode="mxc")["ok"])
+            for role in ("discuss","math"):
+                with patch.dict(os.environ,GEMPT_TEST_MODE="require_read"):
+                    ro=self.report(role,task=role,session="native")
+                self.assertEqual(ro["windows_sandbox"],"mxc")
+                self.assertEqual(ro["sandbox"],"read-only")
+                self.assertIn('windows.sandbox="mxc"',self.servers[-1])
+            work=self.report("work",task="separate",session="native")
+            self.assertNotIn("windows_sandbox",work)
+            self.assertNotIn('windows.sandbox="mxc"',self.servers[-1])
+            subprocess.run(["git","switch","--orphan","other"],cwd=self.root,check=True,capture_output=True)
+            self.assertIsNone(self.status()["read_sandbox_override"])
+            self.assertIsNone(self.status()["last_read_check"])
+
+    def test_read_temporary_passes_backend_without_write(self):
+        import gempt
+        def respond(cmd,**kw):
+            self.assertIn('windows.sandbox="mxc"',cmd)
+            self.assertEqual(cmd[cmd.index("-s")+1],"read-only")
+            self.assertIn('approval_policy="never"',cmd)
+            Path(cmd[cmd.index("-o")+1]).write_text("answer")
+            return subprocess.CompletedProcess(cmd,0,b"",b"")
+        with patch("gempt.sys.platform","win32"),patch("gempt.subprocess.run",side_effect=respond):
+            for role in ("math","discuss"):
+                self.assertEqual(gempt.execute(self.root,"reason",role,"request",20,
+                                               record={"windows_sandbox":"mxc"}),"answer")
 
     def test_windows_setup_error_before_turn_and_native_retry(self):
         with patch("sandbox_check.WINDOWS",True):

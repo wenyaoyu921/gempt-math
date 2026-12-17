@@ -44,7 +44,7 @@ class Hub:
              "Use act/discuss for read-only GPT feedback. Delegate code and tests via act/work. "
              "Do not run shell commands or edit files yourself. For review-only requests, use read tools only.",
              {"query":STR},["query"]),
-        tool("project_status","Return project path, branch, models, counts, limits, work_sandbox_override and last_write_check for the current binding. Check ok, after_seq and checked folders before repeating blocked work.",
+        tool("project_status","Return project path, branch, models, counts, limits, read_sandbox_override and last_read_check (math/discuss), work_sandbox_override and last_write_check (work) for this binding. Verify the matching check and after_seq.",
              {"project":STR},["project"]),
         tool("list_sessions","GemPT native session metadata for this project and branch. "
              "Use select_project first. No transcript or model call.",
@@ -118,10 +118,9 @@ class Hub:
         def guarded_worker(root,model,role,prompt,timeout,effort,record):
             require(reg.resolve(project)==meta,"Registration or branch changed before launch")
             record["branch"] = meta["branch"]
-            if role=="work":
-                with p.db() as db:
-                    if ws.use_mxc(db,meta["binding"]):
-                        record["windows_sandbox"]="mxc"
+            with p.db() as db:
+                if ws.use_mxc(db,meta["binding"],read=role!="work"):
+                    record["windows_sandbox"]="mxc"
             if mode in ("fork","fresh","native"):
                 record.update(transport="app-server",session_op="pending")
             selected=sessions.choose(p,meta["branch"],record["task"],role,mode,source)
@@ -170,6 +169,8 @@ class Hub:
                     (SELECT max(seq) FROM events GROUP BY task) GROUP BY state"""))
                 models,overrides=ws.models(db,self.cfg)
                 return dict(meta,counts=counts,models=models,overrides=overrides,
+                            read_sandbox_override="mxc" if ws.use_mxc(db,meta["binding"],read=True) else None,
+                            last_read_check=ws.last_read_check(db,meta["binding"]),
                             last_write_check=ws.last_write_check(db,meta["binding"]),
                             work_sandbox_override="mxc" if ws.use_mxc(db,meta["binding"]) else None,
                             limits=ws.limits(db,self.cfg),**ws.dispatch_status(db),queued=db.execute("SELECT count(*) FROM pending").fetchone()[0],

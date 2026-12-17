@@ -68,7 +68,7 @@ class Client:
         self.timer.daemon=True
         self.timer.start()
         try:
-            self.request("initialize",dict(clientInfo=dict(name="gempt",version="0.6.9"),capabilities={}))
+            self.request("initialize",dict(clientInfo=dict(name="gempt",version="0.6.10"),capabilities={}))
             self.send(dict(method="initialized",params={}))
             return self
         except BaseException:
@@ -277,14 +277,16 @@ def run(root,model,role,prompt,timeout,effort,record,mode,source):
                   sandbox="workspace-write" if role=="work" else "read-only")
     if mode=="resume":
         record["requested_thread"]=source
-    mxc=role=="work" and record.get("windows_sandbox")=="mxc"
+    mxc=record.get("windows_sandbox")=="mxc"
     with isolated(root,timeout,mxc=mxc) as client:
         ident=client.open(mode,source,model,role)
         record["thread_id"]=ident
         if mode=="fork":
             record["forked_from"]=source
-        if role=="work":
-            sandbox_check.guard(client,record)
+        # Only opt-in read sessions need a probe. Avoid triggering setup for
+        # ordinary math turns that may never require a shell.
+        if role=="work" or mxc:
+            sandbox_check.guard(client,record,read=role!="work")
         answer=client.turn(ident,model,role,effort,prompt,record)
     record["server_exit"]=client.proc.returncode
     if client.proc.returncode:

@@ -59,7 +59,7 @@ def execute(root, model, role, prompt, timeout, effort="", record=None):
                "-s", sandbox, "-o", str(result), "-"]
         if effort:
             cmd[-1:-1] = ["-c", f"model_reasoning_effort={json.dumps(effort)}"]
-        if role=="work" and record.get("windows_sandbox")=="mxc":
+        if record.get("windows_sandbox")=="mxc":
             require(sys.platform=="win32","MXC requires Windows")
             overrides=["-c",'windows.sandbox="mxc"']
         else:
@@ -288,6 +288,8 @@ class Project:
                 ORDER BY seq DESC LIMIT 6""",(task,))]
             confirmed=ws.context(db,role)
             brief = BRIEFS[role]
+            if role!="work":
+                brief+=" 仅在确需查阅项目时使用只读命令。沙箱启动失败立即停止调用工具，报告首条错误与未核查项，勿重复请求授权。"
             if role=="work" and state=="review":
                 prior=db.execute("SELECT payload FROM audits WHERE task=? AND report_seq=?",
                                  (task,version)).fetchone()
@@ -405,7 +407,7 @@ def rpc(project,msg):
         version = args.get("protocolVersion")
         result = dict(protocolVersion=version if version in
                       ("2024-11-05","2025-03-26","2025-06-18","2025-11-25") else "2025-06-18",
-                      capabilities={"tools":{}},serverInfo={"name":getattr(project,"server_name","gempt"),"version":"0.6.9"})
+                      capabilities={"tools":{}},serverInfo={"name":getattr(project,"server_name","gempt"),"version":"0.6.10"})
     elif method=="ping":
         result = {}
     elif method=="tools/list":
