@@ -47,7 +47,7 @@ def snapshot(p,meta,task):
                 item["note"]=redact(item["note"],16000)
                 if audit:
                     item["audit"]={k:audit.get(k) for k in (
-                        "report_chars","paged","windows_sandbox","helper_launch_canceled","helper_exit_nonzero","patch_failed","git_ok","file_count","role","effort","duration_ms","usage","usage_source","exit_code","turn_completed",
+                        "report_chars","paged","entrypoint","transport","windows_sandbox","helper_launch_canceled","helper_exit_nonzero","patch_failed","git_ok","file_count","role","effort","duration_ms","usage","usage_source","exit_code","turn_completed",
                         "session_op","thread_id","turn_id","memory_ids","sandbox","estimated_usd","branch")}
                     item["audit"]["commands"]=[{k:c.get(k) for k in ("command","exit_code","status","later_patch")}
                                                for c in audit.get("commands",[])]

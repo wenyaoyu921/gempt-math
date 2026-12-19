@@ -77,3 +77,8 @@ description: GemPT 项目创建、接入、定位与协作验收
 - 先看 evidence.role、sandbox、transport、windows_sandbox、preflight 和首条失败命令。math 或 discuss 命令无法启动时停止重复派单，区分已完成的推理与未核查的项目事实。无法从弹窗次数或助手退出码确定具体原因。
 - 引导用户打开当前项目和分支的「项目总览 → 只读自检」。兼容设备可由用户选择「全部通过后启用 MXC」。不能要求改为可写、批准不明弹窗、更改 ACL、降低隔离或切换会话绕过。写入自检只适用于 work。
 - 用 project_status.read_sandbox_override 和 last_read_check 核对本次角色。检查 ok、after_seq 不早于失败报告、tested_override 与当前选择相符。自检通过仅确认固定命令启动。获准后再查暂停状态和最新序号，failed 续接 retry，discussion 按需继续原角色。无需工程执行时勿派 work。
+
+## 同一目录同时显示 gempt 和 gempt_hub
+
+- 已登记的项目优先使用 gempt_hub，即使早期工作区说明要求先查 gempt。用户明确指定单项目入口时尊重其选择。一次任务不要通过两个入口重复派单。新证据中的 entrypoint 标明入口，transport 标明 exec 或 app-server。旧证据缺字段时不要猜测。
+- 接续单项目历史时先用 select_project 确认根目录、分支与权限，再核对 project_status、history 和同一 task 的 evidence。若状态或目录不符，停止并报告，不创建重复任务。不把其他项目自检结果套到当前项目。旧入口保留临时会话，不自动导入对话。

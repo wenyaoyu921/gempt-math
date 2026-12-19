@@ -64,7 +64,8 @@ class Hub:
         *map(routed_tool,TOOLS)
     ]
 
-    def __init__(self,cfg,registry=None,run=execute):
+    def __init__(self,cfg,registry=None,run=execute,*,entrypoint="gempt_hub"):
+        self.entrypoint=entrypoint
         self.cfg=cfg
         self.registry=registry or Registry()
         self.run=run
@@ -117,6 +118,7 @@ class Hub:
 
         def guarded_worker(root,model,role,prompt,timeout,effort,record):
             require(reg.resolve(project)==meta,"Registration or branch changed before launch")
+            record["entrypoint"]=self.entrypoint
             record["branch"] = meta["branch"]
             with p.db() as db:
                 if ws.use_mxc(db,meta["binding"],read=role!="work"):

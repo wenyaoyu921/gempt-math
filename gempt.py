@@ -52,7 +52,8 @@ def execute(root, model, role, prompt, timeout, effort="", record=None):
     require(exe, "Codex CLI missing")
     sandbox = "workspace-write" if role == "work" else "read-only"
     record = {} if record is None else record
-    record.update(sandbox=sandbox, approval="never", effort=effort)
+    record.setdefault("entrypoint","gempt")
+    record.update(transport="exec",sandbox=sandbox, approval="never", effort=effort)
     with tempfile.TemporaryDirectory() as tmp:
         result = Path(tmp) / "reply.txt"
         cmd = [exe, "exec", "--ignore-user-config", "--ephemeral", "-m", model,
@@ -388,12 +389,45 @@ TOOLS = [
          "Check before accept, supply zero-based command_index and artifact.",
          {"task":STR,"seq":{"type":"integer"}},["task","seq"])]
 
-def call_local(project,name,params):
+def validate_local(name,params):
     schema = next((t["inputSchema"] for t in TOOLS if t["name"]==name), None)
     require(schema and isinstance(params,dict) and
             set(schema["required"]) <= set(params) <= set(schema["properties"]),
             "Invalid tool or parameters")
+
+def call_local(project,name,params):
+    validate_local(name,params)
     return getattr(project,name)(**params)
+
+
+class FixedRoot(Project):
+    """Three-tool compatibility endpoint. Never take routing fields from the caller."""
+    registered = False
+
+    def dispatch(self,name,params):
+        validate_local(name,params)
+        if name!="act":
+            return call_local(self,name,params)
+
+        # A fixed workspace can be registered while the IDE is already open.
+        # Match its canonical root only, never a label, parent or last project.
+        from projects import Registry
+        registry=Registry(self.path.parent.parent)
+        row=next((r for r in registry.rows() if Path(r["root"])==self.root),None)
+        if row is None:
+            require(not self.registered,"Registration removed. Recheck workspace and reload GemPT.")
+            return call_local(self,name,params)
+        self.registered=True
+        meta=registry.resolve(row["id"])
+        require(Path(meta["root"])==self.root,"Project root changed. Select again in gempt_hub.")
+
+        from hub import Hub
+        args=dict(params,project=meta["project"],binding=meta["binding"])
+        if params["action"] in ("math","discuss","work","retry"):
+            # This service has never opened or resumed Codex threads.
+            args["session"]="temporary"
+        hub=Hub(self.cfg,registry,self.run,entrypoint="gempt")
+        return hub.dispatch("act",args)["result"]
 
 
 def rpc(project,msg):
@@ -407,7 +441,7 @@ def rpc(project,msg):
         version = args.get("protocolVersion")
         result = dict(protocolVersion=version if version in
                       ("2024-11-05","2025-03-26","2025-06-18","2025-11-25") else "2025-06-18",
-                      capabilities={"tools":{}},serverInfo={"name":getattr(project,"server_name","gempt"),"version":"0.6.10"})
+                      capabilities={"tools":{}},serverInfo={"name":getattr(project,"server_name","gempt"),"version":"0.6.11"})
     elif method=="ping":
         result = {}
     elif method=="tools/list":
@@ -449,4 +483,9 @@ if __name__ == "__main__":
     parser.add_argument("--root",required=True)
     parser.add_argument("--config",required=True)
     opts = parser.parse_args()
-    serve(Project(opts.root,load_config(opts.config)))
+    root=Path(opts.root).resolve(strict=True)
+    cfg=load_config(opts.config)
+    for key in ("GIT_DIR","GIT_WORK_TREE","GIT_INDEX_FILE","GIT_COMMON_DIR",
+                "GIT_OBJECT_DIRECTORY","GIT_ALTERNATE_OBJECT_DIRECTORIES"):
+        os.environ.pop(key,None)
+    serve(FixedRoot(root,cfg))

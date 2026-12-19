@@ -11,7 +11,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from gempt import Project, rpc
+from gempt import FixedRoot, Project, rpc
+import workspace as ws
 from hub import Hub
 from projects import Registry, scan
 from setup_hub import install
@@ -90,6 +91,77 @@ class HubTest(unittest.TestCase):
         rows=hub.dispatch("history",dict(**self.alpha,task="legacy"))["result"]
         self.assertEqual(rows[-1]["note"],"keep me")
         self.assertEqual(hub.dispatch("history",self.beta)["result"],[])
+
+    def test_fixed_root_uses_registered_mxc_and_same_task(self):
+        local=FixedRoot(self.a,self.cfg,self.hub.run,self.reg.home)
+        local.act("same",0,"work","prior",False)
+        with local.db() as db:
+            ws.select_mxc(db,self.alpha["binding"],True)
+        args=dict(task="same",version=2,action="work",note="continue")
+        reply=rpc(local,dict(id=1,method="tools/call",params=dict(name="act",arguments=args)))["result"]
+        self.assertFalse(reply["isError"],reply)
+        self.assertEqual(json.loads(reply["content"][0]["text"])["seq"],3)
+        rows=self.wait(self.alpha)
+        self.assertEqual(rows[-1]["state"],"review")
+        evidence=self.call("evidence",**self.alpha,task="same",seq=4)["result"]
+        self.assertEqual(evidence["windows_sandbox"],"mxc")
+        self.assertEqual(evidence["entrypoint"],"gempt")
+        self.assertEqual(evidence["branch"],self.reg.resolve("alpha")["branch"])
+        self.assertEqual(local.dispatch("evidence",dict(task="same",seq=4)),evidence)
+        with self.assertRaisesRegex(ValueError,"Stale"):
+            self.call("act",**self.alpha,**args)
+        self.assertEqual(len(self.calls),2)
+        self.assertFalse(self.call("history",**self.beta)["result"])
+
+    def test_fixed_root_read_and_write_independent_per_branch(self):
+        local=FixedRoot(self.a,self.cfg,self.hub.run,self.reg.home)
+        with local.db() as db:
+            ws.select_mxc(db,self.alpha["binding"],True,read=True)
+        for role in ("math","discuss","work"):
+            local.dispatch("act",dict(task=role,version=0,action=role,note="check"))
+            seq=self.wait(self.alpha,role)[-1]["seq"]
+            evidence=local.evidence(role,seq)
+            self.assertEqual(evidence.get("windows_sandbox"),None if role=="work" else "mxc")
+        subprocess.run(["git","-C",str(self.a),"symbolic-ref","HEAD","refs/heads/new"],check=True)
+        local.dispatch("act",dict(task="other",version=0,action="math",note="check"))
+        seq=self.wait(self.select("alpha"),"other")[-1]["seq"]
+        self.assertNotIn("windows_sandbox",local.evidence("other",seq))
+
+    def test_fixed_root_rejects_wrong_scope_and_stale_or_revoked_access(self):
+        local=FixedRoot(self.a,self.cfg,self.hub.run,self.reg.home)
+        args=dict(task="same",version=0,action="work",note="test")
+        for extra in (dict(project="beta"),dict(binding="bad"),dict(session="native"),dict(fork_from="x")):
+            with self.assertRaises(ValueError):
+                local.dispatch("act",dict(args,**extra))
+        with self.assertRaises(ValueError):
+            local.dispatch("list_projects",{})
+        self.reg.change("alpha","read-only")
+        with self.assertRaisesRegex(ValueError,"Read-only"):
+            local.dispatch("act",args)
+        self.reg.change("alpha","remove")
+        with self.assertRaisesRegex(ValueError,"Registration removed"):
+            local.dispatch("act",args)
+        self.reg.add("alpha","Alpha",self.a,stage=True)
+        with self.assertRaisesRegex(ValueError,"Staged"):
+            local.dispatch("act",args)
+        self.assertFalse(self.calls)
+        self.assertFalse(local.history())
+
+    def test_fixed_root_no_registration_then_attached(self):
+        root=self.base/"separate"/self.a.name
+        subprocess.run(["git","init","-q",str(root)],check=True)
+        local=FixedRoot(root,self.cfg,self.hub.run,self.reg.home)
+        local.dispatch("act",dict(task="same",version=0,action="work",note="before"))
+        for _ in range(200):
+            if local.history("same")[-1]["state"]!="running":
+                break
+            time.sleep(.02)
+        self.assertEqual(local.history("same")[-1]["state"],"review")
+        self.assertEqual(self.calls[0][0],root.resolve())
+        self.reg.add("new","New project",root)
+        with self.assertRaisesRegex(ValueError,"Read-only"):
+            local.dispatch("act",dict(task="same",version=2,action="work",note="after"))
+        self.assertEqual(len(self.calls),1)
 
     def test_status_and_ambiguous(self):
         self.assertEqual(self.select("android"),self.beta)
@@ -219,7 +291,7 @@ class InstallerTest(unittest.TestCase):
 
     def test_zero_bytes_and_repeat(self):
         self.cfg.touch()
-        self.assertIn("0.6.10, 12 tools, act.session, discuss",self.setup_hub())
+        self.assertIn("0.6.11, 12 tools, act.session, discuss",self.setup_hub())
         self.assertIn("gempt-deliberate",self.skill.read_text(encoding="utf8"))
         self.assertNotIn("Updated:",self.setup_hub())
         self.assertEqual(len(list(self.base.glob("*.bak"))),1)

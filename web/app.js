@@ -111,7 +111,7 @@ function event(e){
   const a=e.audit;
   let audit="";
   if(a){
-    const details=[a.branch,a.sandbox,a.windows_sandbox,a.session_op,a.duration_ms!=null?(a.duration_ms/1000).toFixed(1)+" s":null,a.usage?num(a.usage.total)+" Token":null].filter(Boolean);
+    const details=[a.branch,a.entrypoint,a.transport,a.sandbox,a.windows_sandbox,a.session_op,a.duration_ms!=null?(a.duration_ms/1000).toFixed(1)+" s":null,a.usage?num(a.usage.total)+" Token":null].filter(Boolean);
     const check=a.sandbox==="read-only"?"只读自检":"写入自检";
     if(a.helper_exit_nonzero)details.push("沙箱设置助手异常退出 · 请核对当前分支的"+check);
     if(a.helper_launch_canceled)details.push("最后一条命令的沙箱设置助手启动已取消 · 请核对本项目的"+check);
