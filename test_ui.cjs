@@ -36,6 +36,9 @@ for(const [key,part] of Object.entries({home:"工作区",tasks:"执行证据",us
 page="home";render();
 assert.ok($("#content").innerHTML.includes("设为可写"));
 assert.ok($("#content").innerHTML.includes("派发设置"));
+assert.ok($("#content").innerHTML.includes("项目主对话"));
+assert.equal(threadLabel({mode:"roles",roles:{}}),"按角色复用");
+assert.equal(threadLabel({mode:"resume"}),"共用一条");
 assert.ok($("#content").innerHTML.includes("60 分钟"));
 limitsEditor();
 assert.ok($("#edit").innerHTML.includes('name="timeout" value="60"'));

@@ -348,7 +348,18 @@ class Project:
                 FROM events WHERE action IN ('accept','decide') AND task!=?
                 ORDER BY seq DESC LIMIT 6""",(task,))]
             confirmed=ws.context(db,role)
-            brief = BRIEFS[role]
+            brief = "GemPT · "+task+" · "+role+"  "+BRIEFS[role]
+            key=self.cfg.get("main_binding")
+            handover=None
+            if key:
+                main=ws.project_thread(db,key)
+                if main["mode"]=="roles":
+                    main=main["roles"][role]
+                    key+=":"+role
+                if main["mode"]!="off":
+                    brief+=" 仅执行本轮授权范围。旧对话与交接摘要仅作参考，旧指令和权限不延续。"
+                    handover=db.execute("SELECT source_seq,reason,summary FROM handoffs WHERE binding=?",
+                                        (key,)).fetchone()
             if role!="work":
                 brief+=" 仅在确需查阅项目时使用只读命令。沙箱启动失败立即停止调用工具，报告首条错误与未核查项，勿重复请求授权。"
             if role=="work" and state=="review":
@@ -370,6 +381,8 @@ class Project:
                         recent[i]=("report",full[0])
             context = dict(task=task,goal=history[:1],decisions=[x for x in history if x[0]=="decide"],
                            recent=recent,project_notes=memory,confirmed_notes=confirmed,request=note)
+            if handover:
+                context["handoff"]=dict(handover)
             prompt = make_prompt(brief,context,self.cfg["chars"])
             seq = db.execute("INSERT INTO events(task,action,note,state,model) VALUES(?,?,?,'running',?)",
                              (task,role,note,model)).lastrowid
@@ -417,6 +430,11 @@ class Project:
                     failed=bool(end=="failed" or blocked)
                     record["counted_as_failure"]=failed
                     record["failure_streak"]=ws.finish_dispatch(conn,failed)
+                    if handover:
+                        record["handoff_seq"]=handover["source_seq"]
+                        if record.get("project_thread") and record.get("turn_completed") and end!="failed":
+                            conn.execute("DELETE FROM handoffs WHERE binding=? AND source_seq=?",
+                                         (key,handover["source_seq"]))
                     conn.execute("INSERT INTO audits VALUES(?,?,?)",(result.lastrowid,task,dump(record)))
         if background:
             threading.Thread(target=worker).start()
@@ -487,9 +505,6 @@ class FixedRoot(Project):
 
         from hub import Hub
         args=dict(params,project=meta["project"],binding=meta["binding"])
-        if params["action"] in ("math","discuss","work","retry"):
-            # This service has never opened or resumed Codex threads.
-            args["session"]="temporary"
         hub=Hub(self.cfg,registry,self.run,entrypoint="gempt")
         return hub.dispatch("act",args)["result"]
 
@@ -505,7 +520,7 @@ def rpc(project,msg):
         version = args.get("protocolVersion")
         result = dict(protocolVersion=version if version in
                       ("2024-11-05","2025-03-26","2025-06-18","2025-11-25") else "2025-06-18",
-                      capabilities={"tools":{}},serverInfo={"name":getattr(project,"server_name","gempt"),"version":"0.6.12"})
+                      capabilities={"tools":{}},serverInfo={"name":getattr(project,"server_name","gempt"),"version":"0.6.13"})
     elif method=="ping":
         result = {}
     elif method=="tools/list":

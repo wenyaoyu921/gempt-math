@@ -165,6 +165,18 @@ class Registry:
         db.execute("UPDATE projects SET writable=?, nonce=? WHERE id=?",
                    (int(action=="work"),secrets.token_hex(16),project))
 
+    def rename(self, meta, name):
+        self.validate_label(meta["project"],name)
+        require(name==name.strip() and len(name)<=48,"Use a concise project name")
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT * FROM projects WHERE id=?",(meta["project"],)).fetchone()
+            require(row and self._resolved(row)==meta,"Project changed. Select again.")
+            for other in db.execute("SELECT id,name FROM projects WHERE id<>?",(meta["project"],)):
+                require(name.casefold() not in (other["id"],other["name"].casefold()),"Name in use")
+            db.execute("UPDATE projects SET name=? WHERE id=?",(name,meta["project"]))
+        return dict(meta,name=name)
+
     def set_access(self, project, access, binding):
         """Apply a console decision to exactly the registration and branch shown."""
         require(isinstance(binding,str) and binding, "请先刷新项目")

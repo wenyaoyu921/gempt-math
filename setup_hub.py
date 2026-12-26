@@ -30,7 +30,7 @@ def probe(entry):
     info=replies[1]["serverInfo"]
     check(info["name"]==SERVICE,"Wrong MCP server")
     tools={t["name"]:t for t in replies[2]["tools"]}
-    check({"open_console","onboard_projects","memory","queue","list_sessions","list_projects","register_project","select_project","project_status","history","act","evidence"}
+    check({"conversation","open_console","onboard_projects","memory","queue","list_sessions","list_projects","register_project","select_project","project_status","history","act","evidence"}
           <= tools.keys(),"Missing hub tools")
     check(set(tools["onboard_projects"]["inputSchema"]["properties"]["op"]["enum"])==
           {"scan","link","create","init"},"Incomplete project onboarding")
@@ -69,6 +69,7 @@ def install(base, remove=False, app=APP):
     # Versions before 0.6 used a CLI-only second rule. Match complete shipped texts, never prefixes.
     prior_versions = {
         COORDINATOR_V1,
+        "b5d65f7f7028b6e183ebae59b44b61182673143b8fb9742e7d03effd736c0680",  # 0.6.12
         "f7bbbe5d1b0a6bf3607dda287ab59fbbcfa4a33fb2d3ff55aad6a947c17b7796",  # 0.6.11
         "820546132da857a7bfcbd8b5f467a27a6da3e829b8f3e7879a7de2bd9ea1ae7c",  # 0.6.10
         "0751f8e8a6baa3886054e3c1ce65b76f974ccc486d9fcd5bd71d6501031b6266",  # 0.6.9
@@ -95,8 +96,9 @@ def install(base, remove=False, app=APP):
     skill_template=(app/"skills"/SKILL/"SKILL.md").read_bytes()
     old_lines=(prior_skill or b"").decode("utf-8-sig").splitlines()
     same_skill=old_lines==skill_template.decode("utf-8-sig").splitlines()
-    shipped_skill=hashlib.sha256("\n".join(old_lines).encode()).hexdigest()==(
-        "c1adb4200c8dfb64c6ed07352a3c277e770fa7839fe439c53559bd8f6ff18d23")  # through 0.6.11
+    shipped_skill=hashlib.sha256("\n".join(old_lines).encode()).hexdigest() in (
+        "c1adb4200c8dfb64c6ed07352a3c277e770fa7839fe439c53559bd8f6ff18d23",  # through 0.6.11
+        "0e1b6c8154e976844e9e9d80199d5aa748bcb2edd05118e4732616ea6ee69ff1")  # 0.6.12
     check(prior_skill is None or same_skill or shipped_skill,
           "Different gempt-deliberate skill found. No changes.")
     present=SERVICE in servers

@@ -10,6 +10,7 @@ import os
 
 import desktop
 import sandbox_check
+import sessions
 import threading
 
 from evidence import redact
@@ -48,7 +49,7 @@ def snapshot(p,meta,task):
                 if audit:
                     item["audit"]={k:audit.get(k) for k in (
                         "report_chars","paged","entrypoint","transport","windows_sandbox","helper_launch_canceled","helper_exit_nonzero","patch_failed","git_ok","file_count","role","effort","duration_ms","usage","usage_source","exit_code","turn_completed",
-                        "session_op","thread_id","turn_id","memory_ids","sandbox","estimated_usd","branch")}
+                        "session_op","thread_scope","thread_id","turn_id","memory_ids","sandbox","estimated_usd","branch")}
                     item["audit"]["commands"]=[{k:c.get(k) for k in ("command","exit_code","status","later_patch")}
                                                for c in audit.get("commands",[])]
                     item["audit"]["files"]=[{k:f.get(k) for k in ("path","sha256")} for f in audit.get("files",[])]
@@ -56,6 +57,7 @@ def snapshot(p,meta,task):
         limits=ws.limits(db,p.cfg)
         return dict(meta=meta,models=models,overrides=overrides,queue=jobs,**ws.dispatch_status(db),notes=notes,
                     limits=limits,base_limits={k:p.cfg[k] for k in ws.DEFAULT_LIMITS},
+                    project_thread=ws.project_thread(db,meta["binding"]),
                     windows=sandbox_check.WINDOWS,mxc=ws.use_mxc(db,meta["binding"]),
                     read_mxc=ws.use_mxc(db,meta["binding"],read=True),
                     last_read_check=ws.last_read_check(db,meta["binding"]),
@@ -79,6 +81,10 @@ def api(reg,cfg,args):
     else:
         meta=reg.resolve(key)
     p=Project(Path(meta["root"]),cfg,home=reg.home)
+    if action=="thread_choices":
+        require(meta["binding"]==args.get("binding"),"项目或分支已变更，请刷新")
+        with p.db() as db:
+            return sessions.choices(db,meta["branch"])
     if action=="report":
         require(meta["binding"]==args.get("binding"),"项目或分支已变更，请刷新")
         text=p.report_text(task,args.get("report_seq"))
@@ -133,7 +139,10 @@ def api(reg,cfg,args):
         require(meta["binding"]==args.get("binding"),"项目或分支已变更，请刷新")
         with p.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            if action=="limits":
+            if action=="project_thread":
+                require(reg.resolve(key)==meta,"项目已变更，请刷新")
+                sessions.select_main(db,meta,args.get("selection"),args.get("previous"))
+            elif action=="limits":
                 require("limits" in args and set(args)<={"action","project","binding","task","limits","previous"},
                         "请提供当前项目的派发设置")
                 if "previous" in args:

@@ -56,6 +56,10 @@ for line in sys.stdin:
             out=dict(exitCode=1,stdout="",stderr="CreateProcessAsUserW failed: 5")
         else:
             out=dict(exitCode=0,stdout=a["command"][-1],stderr="")
+    elif method=="thread/name/set":
+        assert a["threadId"] in threads and a["name"].startswith("GemPT · ")
+        db.with_suffix(".named").write_text(a["name"],encoding="utf-8")
+        out={}
     elif method=="thread/list":
         out={"data":list(threads.values())}
     elif method=="thread/read":
@@ -93,6 +97,12 @@ for line in sys.stdin:
         assert a["model"]==("reason" if sandbox=="readOnly" else "code")
         assert a["effort"]==("high" if sandbox=="readOnly" else "medium")
         tid=str(uuid.uuid4())
+        db.with_suffix(".prompt").write_text(a["input"][0]["text"],encoding="utf8")
+        if mode=="full":
+            send(id=rid,result={"turn":{"id":tid}})
+            send(method="turn/completed",params=dict(threadId=ident,turn=dict(id=tid,status="failed",
+                error=dict(message="context full",codexErrorInfo="contextWindowExceeded"))))
+            continue
         def item(kind,turn=tid,**data):
             send(method="item/completed",params=dict(threadId=ident,turnId=turn,item=dict(type=kind,**data)))
         def usage(turn,amount):
@@ -240,6 +250,164 @@ class NativeTest(unittest.TestCase):
         self.assertEqual(record["session_op"],"start")
         self.assertEqual(record["role"],"discuss")
         self.assertEqual(self.report("discuss","queued")["thread_id"],record["thread_id"])
+
+    def select_main(self,selection,previous=None):
+        if previous is None:
+            previous=self.status()["project_thread"]
+        return console.api(self.reg,self.cfg,dict(action="project_thread",project="demo",
+            binding=self.reg.resolve("demo")["binding"],selection=selection,previous=previous))
+
+    def test_main_reuses_across_roles_models_tasks_and_restart(self):
+        self.assertEqual(self.select_main("new")["project_thread"]["mode"],"new")
+        self.assertFalse(self.store.exists())
+        start=self.report("discuss",task="one")
+        self.assertTrue(self.store.with_suffix(".named").exists())
+        self.hub=Hub(self.cfg,Registry(self.reg.home))
+        again=self.report("math",task="one",session="native")
+        self.act("decide",task="one")
+        write=self.report("work",task="one")
+        self.assertEqual(self.act("accept",task="one",command_index=0,artifact="artifact.txt")["state"],"done")
+        different=self.report("math",task="two")
+        self.assertEqual(len(json.loads(self.store.read_text())),1)
+        for row in (again,write,different):
+            self.assertEqual(row["thread_id"],start["thread_id"])
+            self.assertEqual(row["session_op"],"resume")
+            self.assertNotEqual(row["turn_id"],start["turn_id"])
+        self.assertEqual(write["sandbox"],"workspace-write")
+        self.assertEqual(different["sandbox"],"read-only")
+        self.assertEqual(different["model"],"reason")
+        self.assertEqual(write["model"],"code")
+        self.assertEqual(self.p.history("one")[-1]["state"],"done")
+        self.assertEqual(self.p.history("two")[-1]["rounds_used"],1)
+        self.assertEqual(self.status()["project_thread"]["thread_id"],start["thread_id"])
+
+    def test_main_reuse_picked_existing_and_stop_when_gone(self):
+        one=self.report("math",task="a",session="native")
+        two=self.report("work",task="b",session="native")
+        opts=console.api(self.reg,self.cfg,dict(action="thread_choices",project="demo",
+                         binding=self.reg.resolve("demo")["binding"]))
+        self.assertEqual(set(opts),{one["thread_id"],two["thread_id"]})
+        with self.assertRaises(ValueError):
+            self.select_main("8"*32)
+        self.select_main(one["thread_id"])
+        self.assertEqual(self.report("discuss",task="c")["thread_id"],one["thread_id"])
+        self.assertFalse(self.store.with_suffix(".named").exists())
+        with patch.dict(os.environ,GEMPT_TEST_MODE="gone"):
+            self.assertEqual(self.act("work",task="gone")["state"],"failed")
+        self.assertEqual(len(json.loads(self.store.read_text())),2)
+        self.assertEqual(self.status()["project_thread"]["thread_id"],one["thread_id"])
+        self.select_main("off")
+        self.assertIsNone(sessions.choose(self.p,self.reg.resolve("demo")["branch"],"a","math",None,None))
+
+    def test_reuse_per_role_and_temporary_override(self):
+        self.select_main("roles")
+        ids=set()
+        for role in ("math","discuss","work"):
+            a=self.report(role,task=role+"1")
+            b=self.report(role,task=role+"2",session="native")
+            self.assertEqual(a["thread_id"],b["thread_id"])
+            self.assertEqual(a["thread_scope"],"role")
+            ids.add(a["thread_id"])
+        self.assertEqual(len(ids),3)
+        self.hub.run=lambda *a:"answer"
+        self.assertNotIn("thread_id",self.report("math",task="independent",session="temporary"))
+        self.assertEqual(len(json.loads(self.store.read_text())),3)
+
+    def test_main_binding_and_project_permissions(self):
+        before=self.status()["project_thread"]
+        self.select_main("new")
+        with self.assertRaises(ValueError):
+            self.select_main("roles",previous=before)
+        original=self.report("math")
+        subprocess.run(["git","-C",str(self.root),"symbolic-ref","HEAD","refs/heads/next"],check=True)
+        self.assertEqual(self.status()["project_thread"]["mode"],"off")
+        with self.assertRaises(ValueError):
+            self.select_main(original["thread_id"])
+        self.reg.change("demo","read-only")
+        self.select_main("new")
+        with self.assertRaises(ValueError):
+            self.act("work",task="blocked")
+        self.assertEqual(self.report("math",task="different")["sandbox"],"read-only")
+
+    def test_main_keeps_id_on_preflight_failure_and_stops_after_unknown_start(self):
+        self.select_main("new")
+        with patch("sandbox_check.WINDOWS",True),patch.dict(os.environ,GEMPT_TEST_MODE="helper"):
+            self.assertEqual(self.act("work")["state"],"failed")
+        ident=self.status()["project_thread"]["thread_id"]
+        self.assertEqual(self.report("retry")["thread_id"],ident)
+        self.select_main("new")
+        with patch.dict(os.environ,GEMPT_TEST_MODE="wrong"):
+            self.assertEqual(self.act("math","bad")["state"],"failed")
+        self.assertEqual(self.status()["project_thread"]["mode"],"starting")
+        self.assertIn("创建中断",self.act("retry","bad")["note"])
+        self.assertEqual(len(json.loads(self.store.read_text())),2)
+
+    def test_fixed_service_uses_project_conversation_when_enabled(self):
+        from gempt import FixedRoot
+        self.select_main("new")
+        original=self.report("discuss",task="first")
+        local=FixedRoot(self.root,self.cfg,home=self.reg.home)
+        self.assertEqual(local.dispatch("act",dict(action="math",task="second",version=0,note="test"))["state"],"running")
+        for _ in range(400):
+            row=self.p.history("second")[-1]
+            if row["state"]!="running":
+                break
+            time.sleep(.02)
+        self.assertEqual(row["state"],"discussion")
+        self.assertEqual(self.p.evidence("second",row["seq"])["thread_id"],original["thread_id"])
+
+    def test_display_name_keeps_binding_and_renames_on_next_turn(self):
+        self.select_main("new")
+        first=self.report("math")
+        meta=self.reg.resolve("demo")
+        args=dict(project="demo",binding=meta["binding"],op="name",previous_name="Demo",name="测试计算")
+        result=self.hub.dispatch("conversation",args)
+        self.assertEqual(result["name"],"测试计算")
+        self.assertEqual(self.reg.resolve("测试计算")["binding"],meta["binding"])
+        self.assertEqual(self.p.history("test")[-1]["seq"],first["report_seq"])
+        with self.assertRaises(ValueError):
+            self.hub.dispatch("conversation",args)
+        second=self.report("math")
+        self.assertEqual(second["thread_id"],first["thread_id"])
+        self.assertIn("测试计算",self.store.with_suffix(".named").read_text(encoding="utf8"))
+        self.assertFalse(self.status()["project_thread"]["rename_pending"])
+
+    def test_handoff_after_confirmed_context_problem(self):
+        self.select_main("new")
+        first=self.report("math")
+        args=dict(op="handoff",reason="context_limit",summary="固定精度，继续核对边界条件",source_seq=first["report_seq"])
+        with self.assertRaises(ValueError):
+            self.call("conversation",**args)
+        with patch.dict(os.environ,GEMPT_TEST_MODE="full"):
+            row=self.act("math")
+        self.assertEqual(row["state"],"failed")
+        with self.assertRaises(ValueError):
+            self.call("conversation",**args)
+        args["source_seq"]=row["seq"]
+        self.assertFalse(self.call("conversation",**args)["dispatched"])
+        self.assertEqual(len(json.loads(self.store.read_text())),1)
+        self.assertEqual(self.p.history("test")[-1]["seq"],row["seq"])
+        with self.assertRaises(ValueError):
+            self.call("conversation",**args)
+        second=self.report("retry")
+        self.assertEqual(second["handoff_seq"],row["seq"])
+        self.assertNotEqual(first["thread_id"],second["thread_id"])
+        self.assertIn(args["summary"],self.store.with_suffix(".prompt").read_text(encoding="utf8"))
+        self.assertEqual(self.report("math")["thread_id"],second["thread_id"])
+        self.assertNotIn(args["summary"],self.store.with_suffix(".prompt").read_text(encoding="utf8"))
+
+    def test_handoff_scoped_to_role_and_rejects_secret(self):
+        self.select_main("roles")
+        first=self.report("math")
+        other=self.report("discuss","other")
+        with self.assertRaises(ValueError):
+            self.call("conversation",op="handoff",source_seq=first["report_seq"],
+                      reason="context_loss",summary="password=do-not-store")
+        self.call("conversation",op="handoff",source_seq=first["report_seq"],
+                  reason="context_loss",summary="keep the constraint")
+        self.assertEqual(self.report("discuss","other")["thread_id"],other["thread_id"])
+        self.assertNotIn("keep the constraint",self.store.with_suffix(".prompt").read_text(encoding="utf8"))
+        self.assertNotEqual(self.report("math")["thread_id"],first["thread_id"])
 
     def test_restart_and_roles(self):
         one=self.report("math",session="native")

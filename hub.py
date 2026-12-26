@@ -16,7 +16,8 @@ def routed_tool(original):
     props = dict(schema["properties"], project=STR, binding=STR)
     if original["name"]=="act":
         props["session"]={"type":"string","enum":["native","fresh","temporary","fork"],
-            "description":"Opt in with native. Same-task turns then auto-resume by branch and role. "
+            "description":"Omit session to use the console project thread when enabled, including across tasks and roles. "
+                          "Otherwise native resumes by task and role. "
                           "fresh starts a new thread. temporary is one turn. fork requires fork_from."}
         props["fork_from"]={"type":"string","description":"Exact authorized source thread UUID"}
     return tool(original["name"], "Use exact project ID and binding from select_project. "
@@ -44,11 +45,20 @@ class Hub:
              "Use act/discuss for read-only GPT feedback. Delegate code and tests via act/work. "
              "Do not run shell commands or edit files yourself. For review-only requests, use read tools only.",
              {"query":STR},["query"]),
-        tool("project_status","Return project path, branch, models, counts, limits, read_sandbox_override and last_read_check (math/discuss), work_sandbox_override and last_write_check (work) for this binding. Verify the matching check and after_seq.",
+        tool("project_status","Return project path, branch, project_thread, models, counts, limits, read_sandbox_override and last_read_check (math/discuss), work_sandbox_override and last_write_check (work) for this binding. Verify the matching check and after_seq.",
              {"project":STR},["project"]),
         tool("list_sessions","GemPT native session metadata for this project and branch. "
              "Use select_project first. No transcript or model call.",
              {"project":STR,"binding":STR,"task":STR},["project","binding"]),
+        tool("conversation","Use name for an authorized local display name (name and previous_name). "
+             "Use handoff for a user-requested reset, verified context limit or persistent loss of confirmed facts. "
+             "Supply source_seq of the latest report for that active thread, reason and summary (goal, decisions, "
+             "verified progress, remaining question). Never on status queries or for ordinary execution failures. "
+             "No model call or retry.",
+             {"project":STR,"binding":STR,"op":{"type":"string","enum":["name","handoff"]},
+              "name":STR,"previous_name":STR,"source_seq":{"type":"integer","minimum":1},
+              "reason":{"type":"string","enum":["user_request","context_loss","context_limit"]},
+              "summary":{"type":"string","maxLength":1400}},["project","binding","op"]),
         tool("memory","Search confirmed project memory or propose one sourced note for local human review. "
              "Only propose if requested. No automatic approval or model calls.",
              {"project":STR,"binding":STR,"op":{"type":"string","enum":["search","propose"]},
@@ -123,6 +133,28 @@ class Hub:
             with p.db() as db:
                 if ws.use_mxc(db,meta["binding"],read=role!="work"):
                     record["windows_sandbox"]="mxc"
+                key=meta["binding"]
+                main=ws.project_thread(db,key)
+            by_role=main["mode"]=="roles"
+            if by_role:
+                key+=":"+role
+                main=main["roles"][role]
+            if main["mode"]!="off" and mode in (None,"native"):
+                require(main["mode"]!="starting","主对话创建中断，请在控制台重新选择。未另开对话。")
+                ident=main["thread_id"]
+                record.update(project_thread=True,thread_scope="role" if by_role else "project")
+                title="GemPT · "+meta["name"]+" · "+meta["branch"]
+                if by_role:
+                    title+=" · "+dict(math="数学推导",discuss="方案讨论",work="工程执行")[role]
+                if main["handoff_seq"]:
+                    title+=" · 续篇 "+str(main["handoff_seq"])
+                def pin(expected,value):
+                    require(reg.resolve(project)==meta,"Registration changed before opening turn")
+                    sessions.mark_main(p,key,expected,value)
+                return native.run(root,model,role,prompt,timeout,effort,record,
+                                  "resume" if ident else "start",ident,pin=pin,title=title,rename=main["rename_pending"])
+            if self.entrypoint=="gempt":
+                return self.run(root,model,role,prompt,timeout,effort,record)
             if mode in ("fork","fresh","native"):
                 record.update(transport="app-server",session_op="pending")
             selected=sessions.choose(p,meta["branch"],record["task"],role,mode,source)
@@ -130,7 +162,27 @@ class Hub:
                 return native.run(root,model,role,prompt,timeout,effort,record,*selected)
             return self.run(root,model,role,prompt,timeout,effort,record)
 
-        p=Project(Path(meta["root"]),dict(self.cfg,allow_work=writable),guarded_worker,reg.home)
+        cfg=dict(self.cfg,allow_work=writable)
+        if mode in (None,"native"):
+            cfg["main_binding"]=meta["binding"]
+        p=Project(Path(meta["root"]),cfg,guarded_worker,reg.home)
+        if name=="conversation":
+            with p.db() as db:
+                db.execute("BEGIN IMMEDIATE")
+                sessions.ensure_idle(db)
+                require(reg.resolve(project)==meta,"Project changed")
+                op=args.pop("op")
+                if op=="name":
+                    require(set(args)=={"name","previous_name"} and args["previous_name"]==meta["name"],
+                            "Check the current project name")
+                    require(ws.redact(args["name"])==args["name"],"Remove credentials")
+                    updated=reg.rename(meta,args["name"])
+                    keys=[meta["binding"]]+[meta["binding"]+":"+r for r in ws.ROLES]
+                    db.executemany("UPDATE project_threads SET rename=1 WHERE binding=? AND thread_id NOT IN ('','roles','starting')",
+                                   [(k,) for k in keys])
+                    return updated
+                require(op=="handoff" and set(args)=={"source_seq","reason","summary"},"Incomplete handoff")
+                return sessions.handoff(db,meta,**args)
         if name=="memory":
             op=args.pop("op")
             with p.db() as db:
@@ -171,6 +223,7 @@ class Hub:
                     (SELECT max(seq) FROM events GROUP BY task) GROUP BY state"""))
                 models,overrides=ws.models(db,self.cfg)
                 return dict(meta,counts=counts,models=models,overrides=overrides,
+                            project_thread=ws.project_thread(db,meta["binding"]),
                             read_sandbox_override="mxc" if ws.use_mxc(db,meta["binding"],read=True) else None,
                             last_read_check=ws.last_read_check(db,meta["binding"]),
                             last_write_check=ws.last_write_check(db,meta["binding"]),

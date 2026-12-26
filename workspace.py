@@ -36,10 +36,33 @@ def setup(db):
     # Recovery must use the timeout in force at dispatch.
     db.execute("""CREATE TABLE IF NOT EXISTS run_timeouts(
         run_seq INTEGER PRIMARY KEY, seconds INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS project_threads(
+        binding TEXT PRIMARY KEY, thread_id TEXT NOT NULL, rename INTEGER DEFAULT 0)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS handoffs(
+        binding TEXT PRIMARY KEY, source_seq INTEGER, reason TEXT, summary TEXT)""")
+    db.execute("CREATE TABLE IF NOT EXISTS shared_threads(thread_id TEXT PRIMARY KEY)")
     db.execute("""CREATE TABLE IF NOT EXISTS read_checks(
         binding TEXT PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP, summary TEXT NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS write_checks(
         binding TEXT PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP, summary TEXT NOT NULL)""")
+
+
+def thread_slot(db,binding):
+    # No row = task routing. Empty = create once. A start interrupted before
+    # the server returned an ID must not silently spawn another conversation.
+    row=db.execute("SELECT thread_id,rename FROM project_threads WHERE binding=?",(binding,)).fetchone()
+    value=row[0] if row else None
+    mode={None:"off","":"new","starting":"starting","roles":"roles"}.get(value,"resume")
+    pending=db.execute("SELECT source_seq FROM handoffs WHERE binding=?",(binding,)).fetchone()
+    return dict(mode=mode,thread_id=value if mode=="resume" else None,
+                handoff_seq=pending[0] if pending else None,rename_pending=bool(row and row[1]))
+
+
+def project_thread(db,binding):
+    result=thread_slot(db,binding)
+    if result["mode"]=="roles":
+        result["roles"]={role:thread_slot(db,binding+":"+role) for role in ROLES}
+    return result
 
 
 def limits(db,cfg):

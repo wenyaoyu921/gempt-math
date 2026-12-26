@@ -96,12 +96,47 @@ function limitsEditor(){
   data=>save({rounds:Number(data.rounds),daily:Number(data.daily),timeout:Number(data.timeout)*unit}),"保存设置");
  $("#reset-limits").onclick=()=>{$("#edit").close();save(null)};
 }
+function threadLabel(main){
+ if(main?.handoff_seq||Object.values(main?.roles||{}).some(x=>x.handoff_seq))return "已准备交接";
+ const label={off:"原有模式",new:"下次开始共用",starting:"创建待确认",roles:"按角色复用",resume:"共用一条"};
+ if(main?.mode==="roles"&&Object.values(main.roles).some(s=>s.mode==="starting"))return "按角色 · 创建待确认";
+ return label[main?.mode]||"原有模式";
+}
+async function threadEditor(){
+ const {project:id,binding,branch,name}=state.meta,previous=state.project_thread;
+ try{
+  const choices=await call({action:"thread_choices",project:id,binding});
+  if(locked||!state||project()!==id||state.meta.binding!==binding||$("#edit").open)return;
+  const labels={};
+  for(const [key,x] of Object.entries(choices)){
+   labels[key]="接着聊 · "+x.task+" · "+(roles[x.role]||"")+" · "+when(x.at)+" · "+key.slice(-8);
+  }
+  labels.new="共用一条新对话 · 下次派单时创建";
+  labels.roles="按角色复用 · 讨论、推导、编程各一条";
+  labels.off="原有模式 · 按任务或临时执行";
+  const selected=previous.thread_id||previous.mode;
+  const reset=previous.mode==="roles"&&Object.values(previous.roles).some(x=>x.mode==="starting");
+  if(reset)labels.roles="重置角色对话 · 下次按需创建";
+  if(previous.thread_id&&!labels[previous.thread_id])labels[previous.thread_id]="当前主对话 · "+previous.thread_id.slice(-8);
+  modal("项目主对话",`<h3>${esc(name)} · ${esc(branch)}</h3>
+   <p>当前为${esc(threadLabel(previous))}。换任务仍可接着聊，每项工作单独验收。</p>
+   <label>后续派单<select name="selection" required>
+   <option value="" disabled ${previous.mode==="starting"?"selected":""}>请选择后续对话</option>${options(labels,selected)}</select></label>
+   <p>选择已有对话或共用一条时，各角色会看到同一段上下文。希望独立评议时选按角色复用。</p>
+   <small>仅当前项目绑定和分支生效。不会合并、删除或重命名旧对话。保存不调用模型。</small>`,
+   data=>{
+    if(state?.meta.binding!==binding||project()!==id)return;
+    if(data.selection===selected&&!reset)return;
+    change({action:"project_thread",selection:data.selection,previous});
+   },"保存设置");
+ }catch(e){toast(e.message)}
+}
 function home(){
  const s=state,m=s.meta,writable=m.access==="work";
  return `<div class="heading project-head"><div><div class="title"><h1>${esc(m.name)}</h1>${pill(writable?"可写":"只读",writable?"pending":"good")}
    <span class="pill">${icons("branch",13)}${esc(m.branch)}</span>${s.windows?pill("只读 · "+(s.read_mxc?"MXC":"跟随 Codex"),""):""}${s.windows&&writable?pill("写入 · "+(s.mxc?"MXC":"跟随 Codex"),""):""}${s.paused?pill("已暂停派发","paused"):""}</div><p>${esc(m.root)}</p></div>
-   <div class="actions"><button id="limits">派发设置</button><button id="readcheck">只读自检</button>${writable?`<button id="sandbox">${icons("play",14)}写入自检</button>`:""}<button id="access" class="${writable?"":"primary"}" title="修改此项目的执行权限">${icons(writable?"lock":"unlock",16)}${writable?"恢复只读":"设为可写"}</button></div></div>
-   <div class="limit-summary"><span>每个任务 <b>${s.limits.rounds} 轮</b></span><span>每日 <b>${s.limits.daily} 次</b></span><span>单次超时 <b>${durationLabel(s.limits.timeout)}</b></span><span>连续失败 <b>${s.consecutive_failures} / ${s.failure_limit}</b></span></div>
+   <div class="actions"><button id="threads">项目主对话</button><button id="limits">派发设置</button><button id="readcheck">只读自检</button>${writable?`<button id="sandbox">${icons("play",14)}写入自检</button>`:""}<button id="access" class="${writable?"":"primary"}" title="修改此项目的执行权限">${icons(writable?"lock":"unlock",16)}${writable?"恢复只读":"设为可写"}</button></div></div>
+   <div class="limit-summary"><span>对话 <b>${esc(threadLabel(s.project_thread))}</b></span><span>每个任务 <b>${s.limits.rounds} 轮</b></span><span>每日 <b>${s.limits.daily} 次</b></span><span>单次超时 <b>${durationLabel(s.limits.timeout)}</b></span><span>连续失败 <b>${s.consecutive_failures} / ${s.failure_limit}</b></span></div>
    ${s.last_read_check?`<p class="check-summary">最近只读自检 · ${esc(s.last_read_check.at_utc)} UTC · ${s.last_read_check.tested_override==="mxc"?"MXC":"跟随 Codex"} · ${s.last_read_check.ok?"通过":"未通过"}</p>`:""}
    ${writable&&s.last_write_check?`<p class="check-summary">最近写入自检 · ${esc(s.last_write_check.at_utc)} UTC · ${s.last_write_check.tested_override==="mxc"?"MXC":"跟随 Codex"} · ${s.last_write_check.ok?"通过":"未通过"} · 已检查 ${s.last_write_check.checks.length} 个目录</p>`:""}
    ${routes()}<div class="grid"><section class="card"><div class="section"><h2>最近任务</h2>${link("tasks","查看全部")}</div><div class="list">${entries(s.tasks.slice(0,6))}</div></section>
@@ -111,7 +146,7 @@ function event(e){
   const a=e.audit;
   let audit="";
   if(a){
-    const details=[a.branch,a.entrypoint,a.transport,a.sandbox,a.windows_sandbox,a.session_op,a.duration_ms!=null?(a.duration_ms/1000).toFixed(1)+" s":null,a.usage?num(a.usage.total)+" Token":null].filter(Boolean);
+    const details=[a.branch,a.entrypoint,a.transport,a.thread_scope==="project"?"项目主对话":a.thread_scope==="role"?"角色主对话":null,a.sandbox,a.windows_sandbox,a.session_op,a.duration_ms!=null?(a.duration_ms/1000).toFixed(1)+" s":null,a.usage?num(a.usage.total)+" Token":null].filter(Boolean);
     const check=a.sandbox==="read-only"?"只读自检":"写入自检";
     if(a.helper_exit_nonzero)details.push("沙箱设置助手异常退出 · 请核对当前分支的"+check);
     if(a.helper_launch_canceled)details.push("最后一条命令的沙箱设置助手启动已取消 · 请核对本项目的"+check);
@@ -321,6 +356,7 @@ document.addEventListener("click",e=>{
  const d=b.dataset;
  if(d.page||d.task){page=d.page||"tasks";task=d.task||null;nav();if(page==="tasks"){refresh(true)}else{render();refresh(true)}return}
  if(d.report){readReport(Number(d.report));return}
+ if(b.id==="threads"){threadEditor();return}
  if(b.id==="limits"){limitsEditor();return}
  if(b.id==="readcheck"){checkSandbox(true);return}
  if(b.id==="sandbox"){checkSandbox();return}

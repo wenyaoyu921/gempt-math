@@ -68,7 +68,7 @@ class Client:
         self.timer.daemon=True
         self.timer.start()
         try:
-            self.request("initialize",dict(clientInfo=dict(name="gempt",version="0.6.12"),capabilities={}))
+            self.request("initialize",dict(clientInfo=dict(name="gempt",version="0.6.13"),capabilities={}))
             self.send(dict(method="initialized",params={}))
             return self
         except BaseException:
@@ -236,6 +236,8 @@ class Client:
                     continue
                 if method=="turn/completed" and data["turn"]["id"]==turn:
                     end=data["turn"]
+                    if (end.get("error") or {}).get("codexErrorInfo")=="contextWindowExceeded":
+                        record["context_limit"]=True
                     require(end.get("status")=="completed", "Codex turn did not complete: "+
                             evidence.redact((end.get("error") or {}).get("message"),300))
                     lines.append(b'{"type":"turn.completed"}')
@@ -272,15 +274,27 @@ def isolated(root,timeout,*,mxc=False):
         yield client
 
 
-def run(root,model,role,prompt,timeout,effort,record,mode,source):
+def run(root,model,role,prompt,timeout,effort,record,mode,source,*,pin=None,title=None,rename=False):
     record.update(transport="app-server",session_op=mode,effort=effort,approval="never",
                   sandbox="workspace-write" if role=="work" else "read-only")
     if mode=="resume":
         record["requested_thread"]=source
     mxc=record.get("windows_sandbox")=="mxc"
     with isolated(root,timeout,mxc=mxc) as client:
+        if pin and mode=="start":
+            pin("","starting")
         ident=client.open(mode,source,model,role)
         record["thread_id"]=ident
+        if pin:
+            pin(source if mode=="resume" else "starting",ident)
+            if mode=="start" or rename:
+                try:
+                    client.request("thread/name/set",dict(threadId=ident,name=title))
+                    record["title_set"]=True
+                except ValueError as error:
+                    if not str(error).startswith("thread/name/set:"):
+                        raise
+                    record["title_unavailable"]=True
         if mode=="fork":
             record["forked_from"]=source
         # Only opt-in read sessions need a probe. Avoid triggering setup for
