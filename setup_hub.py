@@ -34,7 +34,7 @@ def probe(entry):
           <= tools.keys(),"Missing hub tools")
     check(set(tools["onboard_projects"]["inputSchema"]["properties"]["op"]["enum"])==
           {"scan","link","create","init"},"Incomplete project onboarding")
-    check({"report_seq","offset","limit"}<=tools["history"]["inputSchema"]["properties"].keys(),
+    check({"brief","report_seq","offset","limit"}<=tools["history"]["inputSchema"]["properties"].keys(),
           "Missing report paging")
     props=tools["act"]["inputSchema"]["properties"]
     check("native" in props.get("session",{}).get("enum",[]),
@@ -69,6 +69,7 @@ def install(base, remove=False, app=APP):
     # Versions before 0.6 used a CLI-only second rule. Match complete shipped texts, never prefixes.
     prior_versions = {
         COORDINATOR_V1,
+        "f7bbbe5d1b0a6bf3607dda287ab59fbbcfa4a33fb2d3ff55aad6a947c17b7796",  # 0.6.11
         "820546132da857a7bfcbd8b5f467a27a6da3e829b8f3e7879a7de2bd9ea1ae7c",  # 0.6.10
         "0751f8e8a6baa3886054e3c1ce65b76f974ccc486d9fcd5bd71d6501031b6266",  # 0.6.9
         "ea08e850fb1ce0a9c45457d4d85c7ab7c16f52fa7b5f42241a1c93005edea375",  # 0.6.8
@@ -92,8 +93,11 @@ def install(base, remove=False, app=APP):
           "Unexpected skills directory link. No changes.")
     prior_skill=read(skill)
     skill_template=(app/"skills"/SKILL/"SKILL.md").read_bytes()
-    check(prior_skill is None or prior_skill.decode("utf-8-sig").splitlines()==
-          skill_template.decode("utf-8-sig").splitlines(),
+    old_lines=(prior_skill or b"").decode("utf-8-sig").splitlines()
+    same_skill=old_lines==skill_template.decode("utf-8-sig").splitlines()
+    shipped_skill=hashlib.sha256("\n".join(old_lines).encode()).hexdigest()==(
+        "c1adb4200c8dfb64c6ed07352a3c277e770fa7839fe439c53559bd8f6ff18d23")  # through 0.6.11
+    check(prior_skill is None or same_skill or shipped_skill,
           "Different gempt-deliberate skill found. No changes.")
     present=SERVICE in servers
     check(not present or servers[SERVICE]==entry,"Conflicting gempt_hub. No changes.")
@@ -115,8 +119,8 @@ def install(base, remove=False, app=APP):
     if remove and prior_skill is not None:
         check(read(skill)==prior_skill,"Skill changed; remove manually")
         skill.unlink()
-    elif not remove and prior_skill is None:
-        write(skill,None,skill_template)
+    elif not remove and not same_skill:
+        write(skill,prior_skill,skill_template)
     print("Removed gempt_hub" if remove else "Installed gempt_hub. Reload IDE and verify.")
 
 

@@ -257,6 +257,14 @@ class HubTest(unittest.TestCase):
         self.assertEqual({r["kind"] for r in scan(self.a.parent)},{"git","gradle-no-git"})
         self.assertEqual(len(self.call("list_projects")),2)
 
+    def test_hub_progress_is_scoped_and_read_only(self):
+        Project(self.a,self.cfg,self.hub.run,self.reg.home).act("demo",0,"math","question",False)
+        self.assertEqual(self.call("history",**self.alpha,brief=True)["result"]["tasks"][0]["goal"],"question")
+        self.assertFalse(self.call("history",**self.beta,brief=True)["result"]["tasks"])
+        self.assertEqual(len(self.calls),1)
+        with self.assertRaises(ValueError):
+            self.call("history",project="alpha",binding=self.beta["binding"],brief=True)
+
     def test_rpc(self):
         args={"id":42,"method":"tools/call","params":{"name":"history","arguments":self.alpha}}
         self.assertFalse(rpc(self.hub,args)["result"]["isError"])
@@ -291,7 +299,7 @@ class InstallerTest(unittest.TestCase):
 
     def test_zero_bytes_and_repeat(self):
         self.cfg.touch()
-        self.assertIn("0.6.11, 12 tools, act.session, discuss",self.setup_hub())
+        self.assertIn("0.6.12, 12 tools, act.session, discuss",self.setup_hub())
         self.assertIn("gempt-deliberate",self.skill.read_text(encoding="utf8"))
         self.assertNotIn("Updated:",self.setup_hub())
         self.assertEqual(len(list(self.base.glob("*.bak"))),1)

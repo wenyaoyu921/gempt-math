@@ -73,6 +73,15 @@ class Install(unittest.TestCase):
         self.assertEqual(rules.read_bytes().count(b"<!-- gempt:evidence-v1 -->"),1)
         self.assertNotIn("Updated:",self.install())
 
+    def test_upgrade_progress_rule(self):
+        self.install()
+        rules=self.root/"GEMINI.md"
+        old=rules.read_bytes().split(b"<!-- gempt:brief-v1 -->")[0].rstrip()
+        rules.write_bytes(old)
+        self.install()
+        self.assertEqual(rules.read_bytes().count(b"<!-- gempt:brief-v1 -->"),1)
+        self.assertNotIn("Updated:",self.install())
+
     def test_upgrade_discussion_rule(self):
         self.install()
         rules=self.root/"GEMINI.md"

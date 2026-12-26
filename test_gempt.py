@@ -26,6 +26,53 @@ class Test(unittest.TestCase):
         events = self.p.history(task)
         return self.p.act(task,events[-1]["seq"] if events else 0,action,note,False)
 
+    def test_progress_is_read_only_and_compares_attempts(self):
+        self.assertEqual(self.p.history(brief=True)["tasks"],[])
+        self.act("math","compare methods")
+        with patch.object(self.p,"run",return_value="revised answer"):
+            self.act("math","check the boundary")
+        before=self.p.history("ray")
+        calls=len(self.calls)
+        item=self.p.history(task="ray",brief=True)["tasks"][0]
+        self.assertEqual((item["goal"],item["latest_request"]),("compare methods","check the boundary"))
+        self.assertEqual(item["latest_report"]["excerpt"],"revised answer")
+        self.assertEqual(item["previous_report"]["seq"],2)
+        self.assertEqual(item["state"],"discussion")
+        self.assertEqual(len(self.calls),calls)
+        self.assertEqual(self.p.history("ray"),before)
+        self.assertEqual(self.p.history("absent",brief=True)["tasks"],[])
+        for kw in (dict(brief="yes"),dict(brief=True,report_seq=2),dict(brief=True,offset=1)):
+            with self.assertRaises(ValueError):
+                self.p.history("ray",**kw)
+
+    def test_project_brief_bounds_and_separates_last_acceptance(self):
+        with self.p.db() as db:
+            db.execute("INSERT INTO events(task,action,state,note) VALUES('older','accept','done','ready [report=1, command=2, file=private]')")
+            for i in range(6):
+                db.execute("INSERT INTO events(task,action,state,note) VALUES(?,'work','running','queued')",(str(i),))
+        result=self.p.history(brief=True)
+        self.assertEqual([i["task"] for i in result["tasks"]],list("54321"))
+        self.assertTrue(result["more_tasks"])
+        self.assertEqual(result["last_accepted"]["outcome"],"ready")
+        self.assertNotIn("latest_report",result["tasks"][0])
+        self.assertNotIn("last_accepted",self.p.history("0",brief=True))
+
+    def test_progress_preserves_blocker_without_replaying_logs(self):
+        with self.p.db() as db:
+            db.execute("INSERT INTO events(task,action,state,note) VALUES('t','report','review',?)",
+                       ("password=never-show\n"+"z"*3000,))
+            record=dict(helper_exit_nonzero=True,file_count=0,git_ok=True,branch="demo",
+                        commands=[dict(output="never-show")],preflight=dict(ok=True))
+            db.execute("INSERT INTO audits VALUES(1,'t',?)",(json.dumps(record),))
+        item=self.p.history(brief=True)["tasks"][0]
+        self.assertEqual(item["state"],"review")
+        detail=item["latest_report"]
+        self.assertTrue(detail["evidence"]["helper_exit_nonzero"])
+        self.assertEqual(detail["evidence"]["file_count"],0)
+        self.assertNotIn("never-show",json.dumps(item))
+        self.assertLess(len(detail["excerpt"]),450)
+        self.assertNotIn("commands",detail["evidence"])
+
     def test_discussion_is_independent_and_requires_decision(self):
         self.act("math",task="previous")
         self.act("decide","old recommendation",task="previous")

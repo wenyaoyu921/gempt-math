@@ -123,7 +123,7 @@ def setup(root, app=APP):
         instructions = template
     elif any(template.decode().split(marker,1)[0].strip().splitlines() ==
              prior.decode("utf-8-sig").strip().splitlines()
-             for marker in ("<!-- gempt:evidence-v1 -->","<!-- gempt:deliberate-v1 -->")):
+             for marker in ("<!-- gempt:evidence-v1 -->","<!-- gempt:deliberate-v1 -->","<!-- gempt:brief-v1 -->")):
         instructions = template
     elif template.decode().splitlines() == prior.decode("utf-8-sig").splitlines():
         instructions = prior
@@ -132,7 +132,7 @@ def setup(root, app=APP):
         if marker in prior:
             check(b"<!-- gempt:end -->" in prior, "Incomplete GemPT rule block")
             instructions = prior
-            for revision in (b"<!-- gempt:evidence-v1 -->",b"<!-- gempt:deliberate-v1 -->"):
+            for revision in (b"<!-- gempt:evidence-v1 -->",b"<!-- gempt:deliberate-v1 -->",b"<!-- gempt:brief-v1 -->"):
                 if revision not in instructions:
                     instructions += b"\n" + template[template.index(revision):]
         else:
