@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const nodes={};
 const document={
   querySelector(selector){return nodes[selector] ||= {innerHTML:"",value:"",open:false,showModal(){this.open=true}};},
-  addEventListener(){}
+  addEventListener(name,handler){this[name]=handler},body:{classList:{toggle(){}}}
 };
 const src=fs.readFileSync(__dirname+"/web/app.js","utf8");
 const test=`
@@ -34,6 +34,21 @@ for(const [key,part] of Object.entries({home:"工作区",tasks:"执行证据",us
   assert.ok(!view.includes("<script>"),key);
 }
 page="home";render();
+assert.ok($("#content").innerHTML.includes("后台版本不一致"));
+assert.ok($("#content").innerHTML.includes("无法核实对话设置"));
+assert.ok(!$("#content").innerHTML.includes("原有模式"));
+assert.match($("#content").innerHTML,/id="threads" disabled/);
+state.console_version="demo";
+$("#ui-version").textContent="demo";
+state.project_thread={mode:"roles",roles:{work:{mode:"resume"}}};
+render();
+assert.ok(!$("#content").innerHTML.includes("后台版本不一致"));
+assert.ok($("#content").innerHTML.includes("已保存 · 按角色复用 · 已绑定 1 个角色"));
+assert.ok(threadReceipt(state.project_thread,"new").includes("未能确认保存"));
+assert.ok(threadReceipt(state.project_thread,"roles").includes("已保存"));
+assert.ok(threadSummary({mode:"off"}).includes("未启用跨任务复用"));
+assert.ok(threadSummary({mode:"new"}).includes("下次开始共用"));
+assert.ok(oldConsole({...state,console_version:"older"}));
 assert.ok($("#content").innerHTML.includes("设为可写"));
 assert.ok($("#content").innerHTML.includes("派发设置"));
 assert.ok($("#content").innerHTML.includes("项目主对话"));
@@ -92,5 +107,33 @@ assert.ok($("#edit").innerHTML.includes("恢复跟随配置"));
 state.tasks=[];state.notes=[];state.queue=[];state.timeline=[];state.usage.trend=[];
 for(const key of Object.keys(pages)){page=key;render();assert.ok($("#content").innerHTML.length>50)}
 `;
-vm.runInNewContext(src.split("nav();start();setInterval")[0]+test,{document,location:{hash:"#example"},assert});
-console.log("All six renderers, access and model editors, empty states and escaping OK.");
+
+const recovery=`
+(async()=>{
+ $("#project").value="demo";
+ $("#edit").open=false;
+ state=null;
+ const click=page=>document.click({target:{closest:()=>({dataset:{page}})}});
+ await click("home");
+ assert.equal(state,null);
+ assert.ok($("#content").innerHTML.includes("无法读取项目总览"));
+ assert.ok($("#content").innerHTML.includes("重新读取"));
+ assert.ok($("#content").innerHTML.includes("退出控制台"));
+ await click("memory");
+ assert.ok(state);
+ assert.ok($("#content").innerHTML.includes("项目记忆"));
+ await click("home");
+ assert.ok($("#content").innerHTML.includes("按角色复用"));
+ assert.deepEqual([...requests],["snapshot","snapshot","snapshot"]);
+ console.log("Sidebar can recover after a failed overview without saving or dispatching.");
+})()`;
+const requests=[];
+const fetch=async(path,args)=>{
+ requests.push(JSON.parse(args.body).action);
+ if(requests.length===1)return {ok:false,text:async()=>"unsupported operation"};
+ return {ok:true,json:async()=>fixture};
+};
+const script=src.split("nav();start();setInterval")[0];
+const context=vm.createContext({document,location:{hash:"#example"},assert,requests,fetch,console});
+const fixture=vm.runInContext(script+test+";state;",context);
+vm.runInContext(recovery,context).catch(error=>{console.error(error);process.exitCode=1});

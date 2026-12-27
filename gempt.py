@@ -17,6 +17,9 @@ import time
 import workspace as ws
 import evidence as audit
 
+VERSION = "0.6.14"
+
+
 def dump(obj):
     return json.dumps(obj, ensure_ascii=False)
 
@@ -520,7 +523,7 @@ def rpc(project,msg):
         version = args.get("protocolVersion")
         result = dict(protocolVersion=version if version in
                       ("2024-11-05","2025-03-26","2025-06-18","2025-11-25") else "2025-06-18",
-                      capabilities={"tools":{}},serverInfo={"name":getattr(project,"server_name","gempt"),"version":"0.6.13"})
+                      capabilities={"tools":{}},serverInfo={"name":getattr(project,"server_name","gempt"),"version":VERSION})
     elif method=="ping":
         result = {}
     elif method=="tools/list":

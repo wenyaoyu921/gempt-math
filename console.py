@@ -14,7 +14,7 @@ import sessions
 import threading
 
 from evidence import redact
-from gempt import Project, load_config, require
+from gempt import VERSION, Project, load_config, require
 from projects import Registry
 import workspace as ws
 
@@ -55,7 +55,7 @@ def snapshot(p,meta,task):
                     item["audit"]["files"]=[{k:f.get(k) for k in ("path","sha256")} for f in audit.get("files",[])]
                 timeline.append(item)
         limits=ws.limits(db,p.cfg)
-        return dict(meta=meta,models=models,overrides=overrides,queue=jobs,**ws.dispatch_status(db),notes=notes,
+        return dict(console_version=VERSION,meta=meta,models=models,overrides=overrides,queue=jobs,**ws.dispatch_status(db),notes=notes,
                     limits=limits,base_limits={k:p.cfg[k] for k in ws.DEFAULT_LIMITS},
                     project_thread=ws.project_thread(db,meta["binding"]),
                     windows=sandbox_check.WINDOWS,mxc=ws.use_mxc(db,meta["binding"]),
@@ -160,7 +160,7 @@ def api(reg,cfg,args):
             elif action=="job":
                 ws.control_job(db,args.get("id"),args.get("op"),meta["binding"])
             else:
-                raise ValueError("Unsupported operation")
+                raise ValueError("当前后台不支持此操作。请点右上角「退出控制台」，确认退出后重新打开 GemPT。")
     return snapshot(p,meta,task)
 
 

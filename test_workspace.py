@@ -291,6 +291,22 @@ class Controls(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"origin"):
                 launch.update()
 
+    def test_conversation_readback_after_restart_and_unknown_action(self):
+        before=self.ui()
+        self.assertIn('id="ui-version">'+before["console_version"]+'<',
+                      (console.APP/"web"/"index.html").read_text(encoding="utf-8"))
+        self.assertEqual(before["project_thread"]["mode"],"off")
+        saved=self.ui("project_thread",selection="roles",previous=before["project_thread"])
+        self.assertEqual(saved["project_thread"]["mode"],"roles")
+        with self.assertRaisesRegex(ValueError,"退出控制台"):
+            self.ui("unsupported_setting")
+        reg=Registry(self.reg.home)
+        fresh=console.api(reg,self.cfg,dict(self.sel,action="snapshot"))
+        status=Hub(self.cfg,reg,self.fake).dispatch("project_status",{"project":"alpha"})
+        self.assertEqual(fresh["project_thread"],saved["project_thread"])
+        self.assertEqual(status["project_thread"],saved["project_thread"])
+        self.assertFalse(self.calls)
+
     def test_console_http_scope(self):
         with console.server(self.reg,self.cfg) as server:
             worker=threading.Thread(target=server.serve_forever,daemon=True)

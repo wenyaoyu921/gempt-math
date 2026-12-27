@@ -126,6 +126,10 @@ def main():
     args=parser.parse_args()
     check(sys.version_info >= (3,11),"Python 3.11+ required.")
     check(shutil.which("git") and shutil.which("codex"),"Git and Codex must be on PATH.")
+    if args.update or (args.install and args.open):
+        # Also runs after an older updater has fast-forwarded and restarted this script.
+        import desktop
+        desktop.ensure_console_closed()
     if args.install or args.update:
         check_idle(Path.home()/".gempt")
     if args.update:

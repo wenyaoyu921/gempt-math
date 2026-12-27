@@ -123,6 +123,27 @@ class WindowsEvent:
         self.api.CloseHandle(self.handle)
 
 
+def ensure_console_closed():
+    """Do not mix replaced web assets with Python modules still running in memory."""
+    if sys.platform != "win32":
+        return
+    first = True
+    while True:
+        with contextlib.closing(WindowsEvent()) as event:
+            if not event.existing:
+                return
+            if first:
+                event.signal()
+                first = False
+        # Release our handle before the user exits, so the next check sees the real owner.
+        answer = ctypes.windll.user32.MessageBoxW(
+            None, "请在浏览器右上角点「退出控制台」并确认，再点「重试」。\n"
+                  "仅关闭标签页会让旧后台继续运行。退出控制台会保留任务和项目设置。",
+            "GemPT · 请先退出旧控制台", 0x10005)
+        if answer != 4:  # IDRETRY
+            raise ValueError("Console still open. Exit it and run GemPT-Update.cmd again.")
+
+
 @contextlib.contextmanager
 def instance():
     if sys.platform != "win32":

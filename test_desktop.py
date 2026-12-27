@@ -72,6 +72,30 @@ class DesktopTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 hub.dispatch("open_console",{})
 
+    def test_upgrade_releases_event_before_waiting_for_exit(self):
+        with patch.object(sys,"platform","win32"), patch("desktop.WindowsEvent") as make, \
+             patch("desktop.ctypes.windll",create=True) as dll:
+            event=make.return_value
+            event.existing=True
+            def retry(*args):
+                event.close.assert_called_once()
+                event.existing=False
+                return 4
+            dll.user32.MessageBoxW.side_effect=retry
+            desktop.ensure_console_closed()
+            self.assertEqual(make.call_count,2)
+            event.signal.assert_called_once()
+            self.assertEqual(event.close.call_count,2)
+
+    def test_upgrade_cancel_does_not_force_exit(self):
+        with patch.object(sys,"platform","win32"), patch("desktop.WindowsEvent") as make, \
+             patch("desktop.ctypes.windll",create=True) as dll:
+            make.return_value.existing=True
+            dll.user32.MessageBoxW.return_value=2
+            with self.assertRaisesRegex(ValueError,"Console still open"):
+                desktop.ensure_console_closed()
+            make.return_value.close.assert_called_once()
+
     def test_repeated_open_does_not_start_a_server(self):
         with patch.object(sys,"platform","win32"), patch("desktop.WindowsEvent") as make, \
              patch("console.server") as serve, patch("console.APP",self.app):

@@ -42,9 +42,21 @@ function toast(msg){
   clearTimeout(noticeTimer);$("#notice").textContent=msg;$("#notice").hidden=false;
   noticeTimer=setTimeout(()=>$("#notice").hidden=true,5000);
 }
+const restartHint="点右上角「退出控制台」并确认，再从桌面重新打开 GemPT。只关标签页不会退出后台。";
+function oldConsole(s){
+ const version=$("#ui-version")?.textContent;
+ return !s.project_thread || !s.console_version || !!(version&&version!==s.console_version);
+}
 async function call(body){
   const res=await fetch("/api",{method:"POST",headers:{"X-GemPT":key,"Content-Type":"application/json"},body:JSON.stringify(body)});
-  if(!res.ok)throw Error(res.status===403?"链接已失效，请从本机重新打开控制台":await res.text());
+  if(!res.ok){
+   const msg=await res.text();
+   if(/^unsupported operation$/i.test(msg.trim())){
+    const action={snapshot:"读取项目",projects:"读取项目列表",thread_choices:"读取主对话列表",project_thread:"保存主对话设置"}[body.action];
+    throw Error("后台不支持"+(action||"此操作")+"。"+restartHint);
+   }
+   throw Error(res.status===403?"链接已失效，请从本机重新打开控制台":msg);
+  }
   return res.json();
 }
 function nav(){
@@ -97,12 +109,30 @@ function limitsEditor(){
  $("#reset-limits").onclick=()=>{$("#edit").close();save(null)};
 }
 function threadLabel(main){
+ if(!main?.mode)return "无法读取";
  if(main?.handoff_seq||Object.values(main?.roles||{}).some(x=>x.handoff_seq))return "已准备交接";
  const label={off:"原有模式",new:"下次开始共用",starting:"创建待确认",roles:"按角色复用",resume:"共用一条"};
  if(main?.mode==="roles"&&Object.values(main.roles).some(s=>s.mode==="starting"))return "按角色 · 创建待确认";
- return label[main?.mode]||"原有模式";
+ return label[main.mode]||"无法读取";
+}
+function threadSummary(main){
+ const label=threadLabel(main);
+ if(!main||label==="无法读取")return "无法核实对话设置";
+ if(main.mode==="off")return "原有模式 · 未启用跨任务复用";
+ if(main.mode==="starting")return "创建待确认 · 请先核对上次执行记录";
+ if(main.mode==="roles"){
+  const slots=Object.values(main.roles||{});
+  const count=slots.filter(x=>x.mode==="resume").length;
+  return "已保存 · 按角色复用 · 已绑定 "+count+" 个角色"+(label==="按角色复用"?"":" · "+label);
+ }
+ return "已保存 · "+label+(main.thread_id?" · 尾号 "+main.thread_id.slice(-8):"");
+}
+function threadReceipt(main,selection){
+ if(!main||(main.thread_id||main.mode)!==selection)return "未能确认保存，请刷新核对当前分支的对话设置";
+ return selection==="off"?"已保存 · "+threadSummary(main):threadSummary(main);
 }
 async function threadEditor(){
+ if(oldConsole(state)){toast(restartHint);return}
  const {project:id,binding,branch,name}=state.meta,previous=state.project_thread;
  try{
   const choices=await call({action:"thread_choices",project:id,binding});
@@ -126,7 +156,7 @@ async function threadEditor(){
    <small>仅当前项目绑定和分支生效。不会合并、删除或重命名旧对话。保存不调用模型。</small>`,
    data=>{
     if(state?.meta.binding!==binding||project()!==id)return;
-    if(data.selection===selected&&!reset)return;
+    if(data.selection===selected&&!reset){toast("选项未变 · "+threadSummary(previous));refresh(true);return}
     change({action:"project_thread",selection:data.selection,previous});
    },"保存设置");
  }catch(e){toast(e.message)}
@@ -135,8 +165,8 @@ function home(){
  const s=state,m=s.meta,writable=m.access==="work";
  return `<div class="heading project-head"><div><div class="title"><h1>${esc(m.name)}</h1>${pill(writable?"可写":"只读",writable?"pending":"good")}
    <span class="pill">${icons("branch",13)}${esc(m.branch)}</span>${s.windows?pill("只读 · "+(s.read_mxc?"MXC":"跟随 Codex"),""):""}${s.windows&&writable?pill("写入 · "+(s.mxc?"MXC":"跟随 Codex"),""):""}${s.paused?pill("已暂停派发","paused"):""}</div><p>${esc(m.root)}</p></div>
-   <div class="actions"><button id="threads">项目主对话</button><button id="limits">派发设置</button><button id="readcheck">只读自检</button>${writable?`<button id="sandbox">${icons("play",14)}写入自检</button>`:""}<button id="access" class="${writable?"":"primary"}" title="修改此项目的执行权限">${icons(writable?"lock":"unlock",16)}${writable?"恢复只读":"设为可写"}</button></div></div>
-   <div class="limit-summary"><span>对话 <b>${esc(threadLabel(s.project_thread))}</b></span><span>每个任务 <b>${s.limits.rounds} 轮</b></span><span>每日 <b>${s.limits.daily} 次</b></span><span>单次超时 <b>${durationLabel(s.limits.timeout)}</b></span><span>连续失败 <b>${s.consecutive_failures} / ${s.failure_limit}</b></span></div>
+   <div class="actions"><button id="threads" ${oldConsole(s)?"disabled":""}>项目主对话</button><button id="limits">派发设置</button><button id="readcheck">只读自检</button>${writable?`<button id="sandbox">${icons("play",14)}写入自检</button>`:""}<button id="access" class="${writable?"":"primary"}" title="修改此项目的执行权限">${icons(writable?"lock":"unlock",16)}${writable?"恢复只读":"设为可写"}</button></div></div>
+   <div class="limit-summary"><span>对话 <b>${esc(threadSummary(s.project_thread))}</b></span><span>每个任务 <b>${s.limits.rounds} 轮</b></span><span>每日 <b>${s.limits.daily} 次</b></span><span>单次超时 <b>${durationLabel(s.limits.timeout)}</b></span><span>连续失败 <b>${s.consecutive_failures} / ${s.failure_limit}</b></span></div>
    ${s.last_read_check?`<p class="check-summary">最近只读自检 · ${esc(s.last_read_check.at_utc)} UTC · ${s.last_read_check.tested_override==="mxc"?"MXC":"跟随 Codex"} · ${s.last_read_check.ok?"通过":"未通过"}</p>`:""}
    ${writable&&s.last_write_check?`<p class="check-summary">最近写入自检 · ${esc(s.last_write_check.at_utc)} UTC · ${s.last_write_check.tested_override==="mxc"?"MXC":"跟随 Codex"} · ${s.last_write_check.ok?"通过":"未通过"} · 已检查 ${s.last_write_check.checks.length} 个目录</p>`:""}
    ${routes()}<div class="grid"><section class="card"><div class="section"><h2>最近任务</h2>${link("tasks","查看全部")}</div><div class="list">${entries(s.tasks.slice(0,6))}</div></section>
@@ -166,7 +196,7 @@ function render(){
  let body="";
  if(page==="home")body=home();
  if(page==="models")body=head("模型路由","项目设置优先于 config.toml。切换后对下一次派发生效。")+routes()+
- `<div class="card"><h2>协作边界</h2><div class="note"><h3>Gemini · 沟通与独立核查</h3><p>独立构思，再让讨论模型从另一角度提案。重大分歧由你决定。</p></div><div class="note"><h3>只读讨论与推导</h3><p>两个角色可以共用模型，但各自保留原生线程。讨论不会自动转为执行。</p></div><div class="note"><h3>执行与验收</h3><p>切换模型不会改变项目权限。工程执行需项目允许写入，完成后由 Gemini 核查命令和产物。</p></div></div>`;
+ `<div class="card"><h2>协作边界</h2><div class="note"><h3>Gemini · 沟通与独立核查</h3><p>独立构思，再让讨论模型从另一角度提案。重大分歧由你决定。</p></div><div class="note"><h3>只读讨论与推导</h3><p>两个角色可以共用模型。是否共用上下文取决于项目主对话设置。讨论不会自动转为执行。</p></div><div class="note"><h3>执行与验收</h3><p>切换模型不会改变项目权限。工程执行需项目允许写入，完成后由 Gemini 核查命令和产物。</p></div></div>`;
  if(page==="tasks")body=head("任务记录","按任务查看提问、决策、报告和执行证据。每项任务最多 "+s.rounds+" 轮。")+
  `<div class="timeline"><div class="card"><div class="filters"><input id="filter" placeholder="搜索任务" aria-label="搜索任务"></div><div class="list scroll" id="rows">${entries(s.tasks,true)}</div></div>
  <div class="card"><div class="section"><h2>${esc(s.task||"任务详情")}</h2></div>${s.timeline.map(event).join("")||"尚无事件"}</div></div>`;
@@ -179,6 +209,7 @@ function render(){
  `<div class="metrics">${[["已派发 / 每日上限",u.calls+" / "+u.limit],["报告了 Token 的轮次",u.measured+" / "+u.calls],["可估算成本的轮次",u.priced+" / "+u.calls]].map(x=>`<div class="card"><p>${x[0]}</p><div class="big">${x[1]}</div></div>`).join("")}</div>
  <div class="grid"><section class="card"><h2>按模型统计</h2><table><thead><tr><th>角色</th><th>模型</th><th>调用</th><th>Token</th></tr></thead><tbody>${u.groups.map(g=>`<tr><td>${esc(roles[g.action]||g.action)}</td><td>${esc(g.model)}</td><td>${g.calls}</td><td>${g.measured?num(g.tokens):"—"}</td></tr>`).join("")}</tbody></table><div class="note"><h3>${u.estimated_usd===null?"未估算费用":"已计价部分约 $"+u.estimated_usd.toFixed(5)}</h3><p>只统计已回报用量。原生会话按本轮增量估算。可在配置中填写参考单价，金额不代表订阅账单或账号剩余额度。</p></div></section>${chart()}</div>`;
  if(s.pause_reason==="failures")body=`<div role="status" class="pause-alert"><strong>已连续失败 ${s.consecutive_failures} 次，本项目已暂停派发</strong><p>在任务记录中核查最近的执行证据。解决问题后，点击右上角「恢复派发」。队列不会自动启动。</p></div>`+body;
+ if(oldConsole(s))body=`<div role="alert" class="pause-alert"><strong>控制台页面和后台版本不一致</strong><p>${restartHint}</p></div>`+body;
  $("#content").innerHTML=body;
 }
 
@@ -263,7 +294,7 @@ function accessEditor(){
  const waiting=state.queue.filter(item=>!item.stale).length;
  modal(grant?"将项目设为可写？":"将项目恢复为只读？",`
   <div class="access-target"><h3>${esc(name)} · ${esc(id)}</h3><p>${esc(root)}</p><p>当前分支 · ${esc(branch)}</p></div>
-  <p>${warning}</p><p class="access-scope">此设置对该项目所有分支持续生效。切换后，请让 Gemini 重新选择项目。</p>
+  <p>${warning}</p><p class="access-scope">此设置对该项目所有分支持续生效。切换后，请重新核对主对话和沙箱设置，并让 Gemini 重新选择项目。</p>
   ${waiting?`<p class="access-queue">当前有 ${waiting} 项排队任务将失效，需取消后重新入队。</p>`:""}`,()=>{
    if(project()!==id||state?.meta.project!==id||state.meta.binding!==binding){
     toast("项目已改变，请刷新后重新确认");return;
@@ -294,11 +325,12 @@ async function change(data){
   const result=await call({...data,project:project(),binding:state.meta.binding,task:page==="tasks"?task:""});
   if(result.meta.project===project()){
    state=result;render();
-   toast(data.action==="access"?(result.meta.access==="work"?"已设为可写":"已恢复只读")+"，请让 Gemini 重新选择项目":"已更新本机设置");
+   if(data.action==="project_thread")toast(threadReceipt(result.project_thread,data.selection));
+   else toast(data.action==="access"?(result.meta.access==="work"?"已设为可写":"已恢复只读")+"，请让 Gemini 重新选择项目":"已更新本机设置");
   }
  }catch(e){toast(e.message)}
  finally{locked=false;$("#project").disabled=false;$("#refresh").disabled=false}
- if(data.action==="access"&&state?.meta.access!==data.access)await refresh(true);
+ if(data.action==="project_thread"||(data.action==="access"&&state?.meta.access!==data.access))await refresh(true);
 }
 async function refresh(force=false){
  if(locked||!project())return;
@@ -319,7 +351,10 @@ async function refresh(force=false){
   }
  }catch(e){
   if(tick!==request)return;connected(false);
-  if(force||state){state=null;$("#pause").disabled=true;$("#content").innerHTML=empty("refresh","无法读取项目",e.message)}
+  if(force||state){
+   state=null;$("#pause").disabled=true;nav();
+   $("#content").innerHTML=empty("refresh","无法读取"+pages[page],e.message)+link(page,"重新读取");
+  }
  }
 }
 async function start(){
@@ -352,9 +387,17 @@ $("#exit").onclick=()=>{
 $("#pause").onclick=()=>modal(state.paused?"恢复派发":"暂停派发","<p>此设置作用于当前项目。运行中的轮次会继续完成。恢复会将连续失败次数清零，保留已用额度，不会自动调用模型。</p>",()=>change({action:"dispatch_pause",paused:!state.paused}),"确认");
 document.addEventListener("input",e=>{if(["filter","kind"].includes(e.target.id))filter()});
 document.addEventListener("click",e=>{
- const b=e.target.closest("button");if(!b||!state||locked)return;
+ const b=e.target.closest("button");if(!b||locked)return;
  const d=b.dataset;
- if(d.page||d.task){page=d.page||"tasks";task=d.task||null;nav();if(page==="tasks"){refresh(true)}else{render();refresh(true)}return}
+ // A failed snapshot clears state. Navigation must still be able to fetch a fresh one.
+ if(d.page||d.task){
+  page=d.page||"tasks";task=d.task||null;$("#notice").hidden=true;nav();
+  if(!project())return start();
+  if(!state||page==="tasks")$("#content").textContent="正在读取"+pages[page]+"…";
+  else render();
+  return refresh(true);
+ }
+ if(!state)return;
  if(d.report){readReport(Number(d.report));return}
  if(b.id==="threads"){threadEditor();return}
  if(b.id==="limits"){limitsEditor();return}
