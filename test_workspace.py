@@ -1,5 +1,7 @@
 """Exercise project controls with disposable Git roots. No real GPT calls."""
 from http.client import HTTPConnection
+from email.message import Message
+from io import BytesIO
 import concurrent.futures
 import json
 from pathlib import Path
@@ -8,7 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import console
 import evidence
@@ -306,6 +308,38 @@ class Controls(unittest.TestCase):
         self.assertEqual(fresh["project_thread"],saved["project_thread"])
         self.assertEqual(status["project_thread"],saved["project_thread"])
         self.assertFalse(self.calls)
+
+    def test_denied_post_discards_only_declared_bytes_without_dispatch(self):
+        handler=object.__new__(console.Handler)
+        handler.server=Mock(local="127.0.0.1:1234",key="expected")
+        handler.connection=Mock()
+        handler.path="/api"
+        body=b'{"action":"exit_console"}'
+        for length,consumed in [(str(len(body)),len(body)),("0",0),("-1",0),("bad",0),("16001",0)]:
+            with self.subTest(length=length), patch("console.api") as api, patch("console.json.loads") as parse:
+                handler.headers=Message()
+                for name,value in {"Host":handler.server.local,"Origin":"http://"+handler.server.local,
+                                   "X-GemPT":"bad","Content-Type":"application/json",
+                                   "Content-Length":length}.items():
+                    handler.headers[name]=value
+                handler.rfile=BytesIO(body+b"extra")
+                handler.respond=Mock()
+                handler.do_POST()
+                self.assertEqual(handler.rfile.tell(),consumed)
+                handler.respond.assert_called_once_with(403,b"Forbidden")
+                parse.assert_not_called()
+                api.assert_not_called()
+                handler.server.shutdown.assert_not_called()
+
+        handler.headers.replace_header("Content-Length",str(len(body)))
+        handler.rfile=Mock()
+        handler.rfile.read1.side_effect=[body[:5],TimeoutError()]
+        handler.respond=Mock()
+        handler.connection.gettimeout.return_value=4
+        handler.do_POST()
+        self.assertEqual(handler.rfile.read1.call_count,2)
+        handler.connection.settimeout.assert_called_with(4)
+        handler.respond.assert_called_once_with(403,b"Forbidden")
 
     def test_console_http_scope(self):
         with console.server(self.reg,self.cfg) as server:

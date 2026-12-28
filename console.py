@@ -12,12 +12,14 @@ import desktop
 import sandbox_check
 import sessions
 import threading
+import time
 
 from evidence import redact
 from gempt import VERSION, Project, load_config, require
 from projects import Registry
 import workspace as ws
 
+MAX_POST_BYTES=16000
 PROBE_LOCK=threading.Lock()
 APP=Path(__file__).resolve().parent
 ASSETS={"/gempt.ico":("gempt.ico","image/x-icon"),"/":("index.html","text/html"),"/app.js":("app.js","text/javascript"),"/style.css":("style.css","text/css")}
@@ -185,15 +187,41 @@ class Handler(BaseHTTPRequestHandler):
         path,mime=ASSETS[self.path]
         self.respond(200,(APP/"web"/path).read_bytes(),mime)
 
+    def reject_post(self):
+        # HTTP clients can send headers and body separately. Closing with unread
+        # bytes can reset the connection and lose the 403 on Windows (RFC 9112 §9.6).
+        # Never parse or dispatch rejected data, or wait for an unbounded upload.
+        self.close_connection=True
+        lengths=self.headers.get_all("Content-Length",[])
+        if len(lengths)==1 and "Transfer-Encoding" not in self.headers and "Expect" not in self.headers:
+            original_timeout=self.connection.gettimeout()
+            try:
+                remaining=int(lengths[0])
+                deadline=time.monotonic()+1.0
+                while 0<remaining<=MAX_POST_BYTES:
+                    timeout=deadline-time.monotonic()
+                    if timeout<=0:
+                        break
+                    self.connection.settimeout(timeout)
+                    chunk=self.rfile.read1(remaining)
+                    if not chunk:
+                        break
+                    remaining-=len(chunk)
+            except (ValueError,OSError):
+                pass
+            finally:
+                self.connection.settimeout(original_timeout)
+        self.respond(403,b"Forbidden")
+
     def do_POST(self):
         if (self.path!="/api" or self.headers.get("Host")!=self.server.local
                 or self.headers.get("Origin")!="http://"+self.server.local
                 or self.headers.get_content_type()!="application/json"
                 or not secrets.compare_digest(self.headers.get("X-GemPT","").encode(),self.server.key.encode())):
-            return self.respond(403,b"Forbidden")
+            return self.reject_post()
         try:
             size=int(self.headers.get("Content-Length",0))
-            require(0<size<=16000,"Invalid request size")
+            require(0<size<=MAX_POST_BYTES,"Invalid request size")
             args=json.loads(self.rfile.read(size))
             if args=={"action":"exit_console"}:
                 # ThreadingHTTPServer runs each request outside the serving thread.
