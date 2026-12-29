@@ -14,6 +14,7 @@ import time
 import zipfile
 
 import development
+import host_tools
 from evidence import redact
 import sessions
 import workspace as ws
@@ -27,13 +28,15 @@ LOCK=threading.Lock()
 ACTIVE={}
 
 
-def launcher(root):
+def launcher(root,tools):
     """Only use the project wrapper or a Gradle installation selected locally."""
     check(os.name=="nt","本机构建当前仅支持 Windows")
     check((root/"app").is_dir() and any((root/f).is_file() for f in
           ("settings.gradle","settings.gradle.kts")),"未找到 Android 项目根目录及 app 模块")
     script=root/"gradlew.bat"
-    if not script.exists():
+    if not script.exists() and tools["gradle"]:
+        script=Path(tools["gradle"])
+    if not script.exists() and not tools["gradle"]:
         # Never search the working directory or PATH for a fallback executable.
         try:
             import tkinter as tk
@@ -58,7 +61,7 @@ def launcher(root):
     return script
 
 
-def consent(meta,script):
+def consent(meta,script,tools):
     from ctypes import wintypes as w
     shell=ctypes.WinDLL("shell32")
     check(not shell.IsUserAnAdmin(),"请用普通用户身份启动 GemPT 控制台")
@@ -66,6 +69,7 @@ def consent(meta,script):
     ask.argtypes=[w.HWND,w.LPCWSTR,w.LPCWSTR,w.UINT]
     ask.restype=ctypes.c_int
     message=(f"仅运行一次本机构建？\n\n目录  {meta['root']}\n分支  {meta['branch']}\n"
+             f"JDK  {tools['jdk']}\nSDK  {tools['sdk'] or '由工程解析'}\n"
              f"脚本  {script}\n任务  {FLAGS}\n\n"
              "构建在 Codex 沙箱外运行。脚本、插件和依赖能以你的 Windows 权限读写文件并联网。"
              "请先审查项目和未提交的改动。仅在信任上述内容时选择“是”。")
@@ -143,12 +147,8 @@ def job_handle():
     return k,job
 
 
-def run(root,script,cache,stop,log):
-    env={k:v for k,v in os.environ.items() if not k.upper().startswith(("GEMPT","CODEX","OPENAI","GITHUB_","GH_"))}
-    env["GRADLE_USER_HOME"]=str(cache)
-    jbr=Path(os.environ.get("ProgramFiles",r"C:\Program Files"))/"Android"/"Android Studio"/"jbr"
-    if not env.get("JAVA_HOME") and (jbr/"bin"/"java.exe").is_file():
-        env["JAVA_HOME"]=str(jbr)
+def run(root,script,cache,stop,log,tools):
+    env=host_tools.environment(cache,tools)
     cmd=Path(os.environ["SystemRoot"])/"System32"/"cmd.exe"
     exe=Path(sys.executable).with_name("python.exe") if sys.executable.lower().endswith("pythonw.exe") else Path(sys.executable)
     k,job=job_handle()
@@ -185,7 +185,7 @@ def fingerprint(script):
         return hashlib.file_digest(f,"sha256").hexdigest()
 
 
-def worker(p,reg,meta,script,cache,guard,ident,stop,version):
+def worker(p,reg,meta,script,cache,guard,ident,stop,version,tools):
     start=time.monotonic()
     status="error"
     summary=dict(task=TASK,after_seq=version[0])
@@ -194,7 +194,7 @@ def worker(p,reg,meta,script,cache,guard,ident,stop,version):
         before=apk_info(p.root)
         check(reg.resolve(meta["project"])==meta and fingerprint(script)==version[1],"项目已变更")
         with tempfile.TemporaryFile(dir=p.path.parent) as log:
-            status,code=run(p.root,script,cache,stop,log)
+            status,code=run(p.root,script,cache,stop,log,tools)
             summary["exit_code"]=code
             if status!="completed":
                 log.seek(max(0,log.seek(0,2)-65536))
@@ -229,9 +229,15 @@ def start(p,reg,meta):
     with p.db() as db:
         sessions.ensure_idle(db)
         seq=db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0]
-    script=launcher(p.root)
+        saved=host_tools.settings(db,meta["binding"])
+    projects=[Path(r["root"]) for r in reg.rows()]
+    tools=host_tools.resolve(saved,projects)
+    script=launcher(p.root,tools)
+    remember=dict(saved)
+    if script!=p.root/"gradlew.bat":
+        remember["gradle"]=tools["gradle"]=host_tools.checked("gradle",script,projects)
     version=(seq,fingerprint(script))
-    check(consent(meta,script),"未获本机确认，没有启动构建")
+    check(consent(meta,script,tools),"未获本机确认，没有启动构建")
     check(reg.resolve(meta["project"])==meta,"项目已变更，请刷新")
     # Keep the host cache separate from worker-writable caches and user-wide init scripts.
     cache=p.path.parent/"local-gradle"/meta["binding"]
@@ -243,6 +249,9 @@ def start(p,reg,meta):
             db.execute("BEGIN IMMEDIATE")
             sessions.ensure_idle(db)
             check(reg.resolve(meta["project"])==meta,"项目已变更，请刷新")
+            check(host_tools.settings(db,meta["binding"])==saved,"构建环境已变更，请重新确认")
+            host_tools.validate(tools,[Path(r["root"]) for r in reg.rows()])
+            host_tools.persist(db,meta["binding"],remember)
             check(version==(db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0],
                             fingerprint(script)),"确认期间任务或启动脚本发生变化，请重新核对")
             db.execute("UPDATE host_builds SET state='interrupted' WHERE state='running'")
@@ -252,7 +261,7 @@ def start(p,reg,meta):
         stop=threading.Event()
         ACTIVE[p.path]=(ident,stop)
         try:
-            threading.Thread(target=worker,args=(p,reg,meta,script,cache,guard,ident,stop,version),daemon=False).start()
+            threading.Thread(target=worker,args=(p,reg,meta,script,cache,guard,ident,stop,version,tools),daemon=False).start()
         except BaseException:
             ACTIVE.pop(p.path)
             guard.close()

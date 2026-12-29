@@ -13,6 +13,7 @@ import development
 import android_check
 import repo_check
 import host_build
+import host_tools
 import sandbox_check
 import sessions
 import threading
@@ -108,6 +109,25 @@ def api(reg,cfg,args):
         require(meta["binding"]==args.get("binding"),"项目或分支已变更，请刷新")
         text=p.report_text(task,args.get("report_seq"))
         return dict(text=redact(text,len(text)),chars=len(text))
+    if action in ("host_paths","save_host_paths"):
+        binding=meta["binding"]
+        require(sandbox_check.WINDOWS and meta["access"]=="work" and binding==args.get("binding"),
+                "请核对 Windows 项目和写入权限")
+        extra={"previous","paths"} if action=="save_host_paths" else set()
+        require(set(args)=={"project","binding","action"}|extra,"无效的工具路径请求")
+        projects=[Path(row["root"]) for row in reg.rows()]
+        if action=="host_paths":
+            with p.db() as db:
+                saved=host_tools.settings(db,binding)
+            return dict(saved=saved,found=host_tools.discover(projects),wrapper=(p.root/"gradlew.bat").is_file())
+        paths=host_tools.validate(args["paths"],projects)
+        with p.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            sessions.ensure_idle(db)
+            require(reg.resolve(key)==meta and args["previous"]==host_tools.settings(db,binding),
+                    "工具路径或项目已变更，请重新打开构建环境")
+            host_tools.persist(db,binding,paths)
+        return {"ok":True}
     if action in ("host_build","host_cancel","host_share","repo_check"):
         binding=meta["binding"]
         require(meta["access"]=="work" and binding==args.get("binding"),"项目权限或分支已变更")

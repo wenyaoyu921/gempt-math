@@ -110,6 +110,7 @@ assert.ok(!$("#edit").innerHTML.includes('name="mode"'));
 state.windows=true;
 state.last_host_build={id:4,task:":app:assembleDebug",state:"failed",error_excerpt:"<script>",at_utc:"2026-01-01 00:00:00"};
 render();
+assert.ok($("#content").innerHTML.includes('id="host-tools"'));
 assert.ok($("#content").innerHTML.includes('id="build"'));
 assert.ok($("#content").innerHTML.includes('id="repo"'));
 buildEditor();

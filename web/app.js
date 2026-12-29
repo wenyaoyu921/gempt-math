@@ -241,7 +241,7 @@ function buildPanel(s){
  <div><div><b>沙箱联网</b><p>${n?summary+" / 4 个站点有 HTTP 响应 · "+esc(when(n.at_utc)):s.development.network?"已授权，尚未检查仓库连接":"未授权 · 仅影响工程沙箱"}</p></div>
  <div class="actions">${n?'<button class="link" id="repo-last">查看结果</button>':""}<button id="repo" ${s.development.network?"":'disabled title="请先启用工程命令联网"'}>联网检查</button></div></div>
  ${s.windows?`<div><div><b>Windows 本机构建</b><p>${b?esc(buildLabels[b.state]||"待核查")+" · "+esc(when(b.at_utc)):"在沙箱外运行 · 仅调试包 · 每次单独授权"}</p></div>
- <div class="actions">${b?'<button class="link" id="build-last">构建记录</button>':""}
+ <div class="actions"><button id="host-tools" ${b?.state==="running"?"disabled":""}>构建环境</button>${b?'<button class="link" id="build-last">构建记录</button>':""}
  ${b?.state==="running"?'<button class="warn" id="build-cancel">停止构建</button>':'<button id="build">本机构建</button>'}</div></div>`:""}</section>`;
 }
 function repoReport(n){
@@ -270,12 +270,48 @@ async function localAction(meta,action,extra={}){
   await refresh(true);
  }
 }
+async function hostEditor(){
+ const {meta}=state;
+ if(locked)return;
+ locked=true;request++;
+ const key={project:meta.project,binding:meta.binding};
+ try{
+  const r=await call({...key,action:"host_paths"});
+  if(project()!==meta.project||state?.meta.binding!==meta.binding)return;
+  const labels={jdk:"JDK 根目录",sdk:"Android SDK 根目录",gradle:"Gradle 启动文件"};
+  const hints={jdk:"选择 jbr 或 JDK 目录，里面应有 bin 下的 java.exe 和 javac.exe。",sdk:"选择包含 platforms 的目录。留空时优先自动查找。",gradle:"可选。填写可信安装目录中的 bin\\gradle.bat 完整路径，或从列表选择。"};
+  const fields=Object.keys(labels).map(k=>{
+   const candidates=r.found[k],value=r.saved[k]||(k!=="gradle"?candidates[0]:"")||"";
+   const tag=r.saved[k]?"已保存":value?"自动找到":candidates.length?"可选 "+candidates.length+" 项":"待填写";
+   return `<label>${labels[k]} · ${tag}<input name="${k}" list="tools-${k}" maxlength="500" autocomplete="off" value="${esc(value)}" placeholder="${k==="gradle"?"留空时使用 Wrapper 或弹窗选择":"留空时自动查找"}"></label>
+    <datalist id="tools-${k}">${candidates.map(v=>`<option value="${esc(v)}"></option>`).join("")}</datalist><small>${esc(hints[k])}</small>`;
+  }).join("");
+  modal("构建环境",`<h3>${esc(meta.name)} · ${esc(meta.branch)}</h3>
+   <p>只用于当前项目和分支的 Windows 本机构建。请核对可信路径。不会修改 Windows 环境变量。</p>
+   ${fields}
+   <p>${r.wrapper?"项目自带 gradlew.bat，优先使用该脚本。":"未找到项目 Wrapper。若 Gradle 留空，构建时会弹窗选择并在确认后记住。"}</p>
+   <p id="tool-error" class="warn" role="alert"></p>`,async data=>{
+    if(locked||project()!==meta.project||state?.meta.binding!==meta.binding)return;
+    const paths=Object.fromEntries(Object.keys(labels).map(k=>[k,String(data[k]||"").trim()]));
+    locked=true;request++;
+    try{
+     await call({...key,action:"save_host_paths",paths,previous:r.saved});
+     toast("构建环境已保存。点「本机构建」后核对 Windows 确认框。");
+    }catch(e){
+     if(project()===meta.project&&state?.meta.binding===meta.binding){
+      $("#tool-error").textContent=e.message;$("#edit").showModal();
+     }else toast(e.message);
+    }finally{locked=false}
+   },"保存环境");
+ }catch(e){toast(e.message)}
+ finally{locked=false}
+}
 function buildEditor(){
  const {meta}=state;
  modal("本机打包 · 仅本次",`<div class="access-target"><h3>${esc(meta.name)} · ${esc(meta.branch)}</h3><p>${esc(meta.root)}</p></div>
  <p><code>:app:assembleDebug --no-daemon --console=plain</code></p>
  <p class="access-queue">在 Codex 沙箱外运行。项目脚本和插件可以使用你的 Windows 权限读写文件并联网。请先审查源码和本地改动，确认信任此项目。</p>
- <p>首选项目的 gradlew.bat。缺少时请在 Windows 窗口选择可信安装目录的 bin/gradle.bat。使用独立本机缓存，与沙箱联网开关无关。</p>
+ <p>首选项目的 gradlew.bat。缺少时使用已保存的 Gradle 或在 Windows 窗口选择。Java、SDK 和 Gradle 路径可在「构建环境」修改。使用独立本机缓存，与沙箱联网开关无关。</p>
  <small>仅生成调试包，不安装。错误摘要默认仅在本机显示。最长 30 分钟，可在总览停止。</small>`,()=>localAction(meta,"host_build"),"继续到 Windows 确认");
 }
 function buildDetails(){
@@ -284,6 +320,7 @@ function buildDetails(){
  dialog.innerHTML=`<h2>${esc(buildLabels[b.state]||"待核查")}</h2>
  <p>${esc(meta.name)} · ${esc(meta.branch)} · #${num(b.id)} · ${esc(b.at_utc)} UTC</p>
  ${b.error_type?`<p>${esc(b.error_type)} · ${esc(b.os_error??"未取得系统错误码")}</p>`:""}
+ ${b.exit_code===9009&&/JAVA_HOME|java.*PATH/i.test(b.error_excerpt||"")?'<p class="access-queue">这次启动没有找到 Java。请关闭此窗口，在「构建环境」核对 JDK 根目录后重新构建。</p>':""}
  <p>${esc(b.task)} · 退出码 ${esc(b.exit_code??"—")} · ${esc(b.duration_s??"—")} 秒</p>
  ${a?`<p class="cache-path">${esc(a.path)} · ${num(a.size)} 字节<br>SHA-256 · ${esc(a.sha256)}<br>${a.structure_ok?"含清单及 DEX，未验证签名或运行效果":"未核实清单和 DEX"}</p>`:""}
  ${b.error_excerpt?`<pre>${esc(b.error_excerpt)}</pre><p>${b.shared?"当前摘要可经项目状态读取。撤回无法清除已读内容。":"请检查摘要有无隐私信息。共享后 Gemini 可读取并交给 GPT 排查。"}</p>`:""}
@@ -541,6 +578,7 @@ document.addEventListener("click",e=>{
   modal("检查沙箱联网",`<h3>${esc(meta.name)} · ${esc(meta.branch)}</h3><p>在工程沙箱中分别向 dl.google.com、repo.maven.apache.org、plugins.gradle.org 和 services.gradle.org 发送 HTTPS HEAD 请求。不携带项目文件，不安装依赖，不调用模型。</p>`,()=>localAction(meta,"repo_check"),"开始检查");return
  }
  if(b.id==="repo-last"){repoReport(state.last_repo_check);return}
+ if(b.id==="host-tools"){hostEditor();return}
  if(b.id==="build"){buildEditor();return}
  if(b.id==="build-last"){buildDetails();return}
  if(b.id==="build-cancel"){

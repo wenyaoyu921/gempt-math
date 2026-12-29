@@ -29,6 +29,11 @@ class Builds(unittest.TestCase):
     def setup_launch(self,run,consent=True):
         script=self.root/"gradlew.bat"
         script.write_text("not run")
+        jdk=self.base/"trusted jbr"
+        (jdk/"bin").mkdir(parents=True)
+        for name in ("java.exe","javac.exe"):
+            (jdk/"bin"/name).touch()
+        self.enterContext(patch("host_tools.candidates",return_value=[("jdk",jdk)]))
         self.enterContext(patch("host_build.launcher",return_value=script))
         self.enterContext(patch("host_build.consent",return_value=consent))
         return self.enterContext(patch("host_build.run",side_effect=run))
@@ -57,7 +62,7 @@ class Builds(unittest.TestCase):
         self.assertIsNone(self.status()["last_host_build"])
 
     def test_stop_and_lock(self):
-        def run(root,script,cache,stop,log):
+        def run(root,script,cache,stop,log,tools):
             self.assertFalse(cache.is_relative_to(self.root))
             stop.wait(15)
             return "cancelled",None
@@ -83,7 +88,7 @@ class Builds(unittest.TestCase):
         self.assertEqual(self.status()["counts"],{})
 
     def test_build_and_old_artifact(self):
-        def run(root,script,cache,stop,log):
+        def run(root,script,cache,stop,log,tools):
             path=root/hb.APK
             if not path.exists():
                 path.parent.mkdir(parents=True)
@@ -118,7 +123,7 @@ class Builds(unittest.TestCase):
         self.assertEqual(self.finish()["state"],"unverified")
 
     def test_failed_and_share_revocation(self):
-        def fail(root,script,cache,stop,log):
+        def fail(root,script,cache,stop,log,tools):
             log.write(b"FAILURE: error\nhttps://example.org/path\ntoken=private\n")
             return "failed",1
         self.setup_launch(fail)

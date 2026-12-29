@@ -23,6 +23,7 @@ FAILURE_LIMIT = 3
 
 
 def setup(db):
+    db.execute("CREATE TABLE IF NOT EXISTS host_tools(binding TEXT PRIMARY KEY, paths TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS repo_checks(binding TEXT PRIMARY KEY, summary TEXT NOT NULL, at TEXT DEFAULT CURRENT_TIMESTAMP)")
     db.execute("""CREATE TABLE IF NOT EXISTS host_builds(
         id INTEGER PRIMARY KEY, binding TEXT NOT NULL, state TEXT NOT NULL, summary TEXT NOT NULL,
