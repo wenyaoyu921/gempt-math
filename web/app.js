@@ -234,13 +234,18 @@ function androidEditor(){
 const buildLabels={running:"正在本机打包",built:"已生成或更新调试 APK",failed:"构建失败",unchanged:"命令成功，APK 与上次相同",
  unverified:"命令成功，未核实标准调试包",cancelled:"已停止",changed:"项目已变更，结果待核查",timeout:"已超时",
  log_limit:"日志过大，已停止",interrupted:"构建中断",error:"启动或产物核查失败"};
+function shareLabel(b){
+ if(!b?.shared)return "";
+ return b.hub_read?"Hub "+b.hub_read.version+" 已取到 #"+b.id+" 摘要":"#"+b.id+" 已共享 · 等待 Hub 读取";
+}
 function buildPanel(s){
  const b=s.last_host_build,n=s.last_repo_check;
  const summary=n?Object.values(n.hosts).filter(v=>/^[1-5]\d\d$/.test(v)).length:null;
  return `<section class="build-strip">
  <div><div><b>沙箱联网</b><p>${n?summary+" / 4 个站点有 HTTP 响应 · "+esc(when(n.at_utc)):s.development.network?"已授权，尚未检查仓库连接":"未授权 · 仅影响工程沙箱"}</p></div>
  <div class="actions">${n?'<button class="link" id="repo-last">查看结果</button>':""}<button id="repo" ${s.development.network?"":'disabled title="请先启用工程命令联网"'}>联网检查</button></div></div>
- ${s.windows?`<div><div><b>Windows 本机构建</b><p>${b?esc(buildLabels[b.state]||"待核查")+" · "+esc(when(b.at_utc)):"在沙箱外运行 · 仅调试包 · 每次单独授权"}</p></div>
+ ${s.windows?`<div><div><b>Windows 本机构建</b><p>${b?esc(buildLabels[b.state]||"待核查")+" · "+esc(when(b.at_utc)):"在沙箱外运行 · 仅调试包 · 每次单独授权"}</p>
+ ${b?.shared?`<p class="share-receipt">${esc(shareLabel(b))}</p>`:""}</div>
  <div class="actions"><button id="host-tools" ${b?.state==="running"?"disabled":""}>构建环境</button>${b?'<button class="link" id="build-last">构建记录</button>':""}
  ${b?.state==="running"?'<button class="warn" id="build-cancel">停止构建</button>':'<button id="build">本机构建</button>'}</div></div>`:""}</section>`;
 }
@@ -263,7 +268,7 @@ async function localAction(meta,action,extra={}){
  try{
   const result=await call({action,project:meta.project,binding:meta.binding,...extra});
   if(action==="repo_check"){state.last_repo_check=result;render();repoReport(result)}
-  else toast(action==="host_build"?"已启动一次本机构建，可在总览查看进度":action==="host_cancel"?"已请求停止":"共享设置已更新");
+  else toast(action==="host_build"?"已启动一次本机构建，可在总览查看进度":action==="host_cancel"?"已请求停止":extra.share?"已共享 · 请让 Gemini 读取本机构建摘要":"已撤回共享");
  }catch(e){toast(e.message)}
  finally{
   controls.forEach(b=>b.disabled=false);locked=false;
@@ -323,7 +328,9 @@ function buildDetails(){
  ${b.exit_code===9009&&/JAVA_HOME|java.*PATH/i.test(b.error_excerpt||"")?'<p class="access-queue">这次启动没有找到 Java。请关闭此窗口，在「构建环境」核对 JDK 根目录后重新构建。</p>':""}
  <p>${esc(b.task)} · 退出码 ${esc(b.exit_code??"—")} · ${esc(b.duration_s??"—")} 秒</p>
  ${a?`<p class="cache-path">${esc(a.path)} · ${num(a.size)} 字节<br>SHA-256 · ${esc(a.sha256)}<br>${a.structure_ok?"含清单及 DEX，未验证签名或运行效果":"未核实清单和 DEX"}</p>`:""}
- ${b.error_excerpt?`<pre>${esc(b.error_excerpt)}</pre><p>${b.shared?"当前摘要可经项目状态读取。撤回无法清除已读内容。":"请检查摘要有无隐私信息。共享后 Gemini 可读取并交给 GPT 排查。"}</p>`:""}
+ ${b.error_excerpt?`<pre>${esc(b.error_excerpt)}</pre><p>${b.shared?esc(shareLabel(b)):"请检查摘要有无隐私信息。共享后 Gemini 可读取并交给 GPT 排查。"}</p>`:""}
+ ${b.shared?`<p>${b.hub_read?`读取工具 · ${esc(b.hub_read.tool)} · ${esc(b.hub_read.at_utc)} UTC。仅说明 Hub 取到了摘要，无法确认 Gemini 是否已读或处理。`:"请让 Gemini 用 gempt_hub 的 build_status 查询本项目。若找不到工具，重启该 MCP 服务。关闭此窗口后，总览会自动刷新读取状态。"}</p>
+ <small>撤回共享无法清除已读副本。</small>`:""}
  <small>构建记录独立于模型任务，未自动验收。</small>
  <div class="actions">${b.error_excerpt?`<button id="share-build">${b.shared?"撤回共享":"向 Gemini 共享此摘要"}</button>`:""}<button id="dismiss">关闭</button></div>`;
  if(b.error_excerpt)$("#share-build").onclick=()=>{dialog.close();localAction(meta,"host_share",{id:b.id,share:!b.shared})};

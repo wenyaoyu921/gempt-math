@@ -140,6 +140,8 @@ def api(reg,cfg,args):
                 require(last and type(args["id"]) is int and last["id"]==args["id"],"请核对最新构建")
                 if action=="host_share":
                     require(last["error_excerpt"] and type(args["share"]) is bool,"没有可共享的摘要")
+                    if last["shared"]!=args["share"]:
+                        db.execute("DELETE FROM build_reads WHERE build_id=?",(args["id"],))
                     db.execute("UPDATE host_builds SET shared=? WHERE id=?",(args["share"],args["id"]))
                 else:
                     require(last["state"]=="running","构建已结束")

@@ -18,7 +18,7 @@ import time
 import workspace as ws
 import evidence as audit
 
-VERSION = "0.7.2"
+VERSION = "0.7.3"
 
 
 def dump(obj):

@@ -174,3 +174,64 @@ class Builds(unittest.TestCase):
             report=self.ui("repo_check")
         self.assertEqual(report["stage"],"probe")
         self.assertEqual(report["hosts"],{})
+    def insert_build(self,shared=False):
+        with gempt.Project(self.root,self.cfg,home=self.reg.home).db() as db:
+            return db.execute("""INSERT INTO host_builds(binding,state,summary,detail,shared)
+                VALUES(?,'failed','{"task":":app:assembleDebug","exit_code":1}','test issue',?)""",
+                (self.key["binding"],shared)).lastrowid
+
+    def test_read_shared_error_and_revoke(self):
+        hub=Hub(self.cfg,self.reg)
+        def read(**extra):
+            return hub.dispatch("build_status",dict(self.key,**extra))
+        self.assertEqual(read()["sharing"],"no_build")
+        ident=self.insert_build()
+        self.assertEqual(read()["sharing"],"not_shared")
+        self.assertNotIn("test issue",json.dumps(read()))
+        self.ui("host_share",id=ident,share=True)
+        self.assertIsNone(self.ui()["last_host_build"]["hub_read"])
+        reply=read(build_id=ident)
+        self.assertEqual(reply["hub_version"],gempt.VERSION)
+        self.assertIs(reply["restart_required"],False)
+        self.assertEqual(reply["sharing"],"shared")
+        self.assertEqual(reply["last_host_build"]["error_excerpt"],"test issue")
+        self.assertEqual(self.ui()["last_host_build"]["hub_read"]["tool"],"build_status")
+        self.ui("host_share",id=ident,share=False)
+        self.assertNotIn("test issue",json.dumps(read()))
+        self.ui("host_share",id=ident,share=True)
+        self.assertIsNone(self.ui()["last_host_build"]["hub_read"])
+        self.assertEqual(self.status()["last_host_build"]["error_excerpt"],"test issue")
+        self.assertEqual(self.ui()["last_host_build"]["hub_read"]["tool"],"project_status")
+        self.assertFalse(self.status()["counts"])
+
+    def test_build_mismatch_and_project_boundary(self):
+        hub=Hub(self.cfg,self.reg)
+        ident=self.insert_build(True)
+        self.insert_build(True)
+        result=hub.dispatch("build_status",dict(self.key,build_id=ident))
+        self.assertEqual(result["sharing"],"different_build")
+        self.assertIsNone(result["last_host_build"])
+        self.assertIsNone(self.ui()["last_host_build"]["hub_read"])
+        for bad in (None,True,0,"2"):
+            with self.assertRaises(ValueError):
+                hub.dispatch("build_status",dict(self.key,build_id=bad))
+        with self.assertRaises(ValueError):
+            hub.dispatch("build_status",dict(self.key,project="other"))
+        with self.assertRaises(ValueError):
+            hub.dispatch("build_status",dict(self.key,share=True))
+        subprocess.run(["git","symbolic-ref","HEAD","refs/heads/new"],cwd=self.root,check=True)
+        with self.assertRaises(ValueError):
+            hub.dispatch("build_status",self.key)
+        new=dict(self.key,binding=self.reg.resolve("demo")["binding"])
+        self.assertEqual(hub.dispatch("build_status",new)["sharing"],"no_build")
+
+    def test_stale_process_reports_version_and_no_excerpt(self):
+        ident=self.insert_build()
+        with gempt.Project(self.root,self.cfg,home=self.reg.home).db() as db:
+            db.execute("UPDATE host_builds SET detail='' WHERE id=?",(ident,))
+        with patch("hub.VERSION","0.0.1"):
+            response=self.status()
+        self.assertIs(response["restart_required"],True)
+        self.assertEqual(response["installed_version"],gempt.VERSION)
+        self.assertEqual(response["sharing"],"no_excerpt")
+        self.assertNotIn("error_excerpt",response["last_host_build"])

@@ -23,6 +23,9 @@ FAILURE_LIMIT = 3
 
 
 def setup(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS build_reads(
+        build_id INTEGER PRIMARY KEY, tool TEXT NOT NULL, version TEXT NOT NULL,
+        at TEXT DEFAULT CURRENT_TIMESTAMP)""")
     db.execute("CREATE TABLE IF NOT EXISTS host_tools(binding TEXT PRIMARY KEY, paths TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS repo_checks(binding TEXT PRIMARY KEY, summary TEXT NOT NULL, at TEXT DEFAULT CURRENT_TIMESTAMP)")
     db.execute("""CREATE TABLE IF NOT EXISTS host_builds(
@@ -98,9 +101,30 @@ def host_result(db,binding,*,local=False):
     if state=="running" and not building(db):
         state="interrupted"
     data=dict(id=row["id"],at_utc=row["at"],state=state,shared=bool(row["shared"]),**json.loads(row["summary"]))
+    if local and row["shared"]:
+        read=db.execute("SELECT tool,version,at AS at_utc FROM build_reads WHERE build_id=?",
+                        (row["id"],)).fetchone()
+        data["hub_read"]=dict(read) if read else None
     if local or row["shared"]:
         data["error_excerpt"]=row["detail"]
     return data
+
+
+def hub_build(db,binding,tool,version,expected=None):
+    # The console and Hub use separate processes. Serialize the status read and
+    # its receipt with share/revoke. No log text is copied into build_reads.
+    build=host_result(db,binding)
+    if expected is not None and build and build["id"]!=expected:
+        return "different_build",None
+    if not build:
+        return "no_build",None
+    if build.get("error_excerpt") and build["shared"]:
+        db.execute("INSERT OR REPLACE INTO build_reads(build_id,tool,version) VALUES(?,?,?)",
+                   (build["id"],tool,version))
+        return "shared",build
+    build.pop("error_excerpt",None)
+    return ("not_shared" if db.execute("SELECT length(detail)>0 FROM host_builds WHERE id=?",
+                                       (build["id"],)).fetchone()[0] else "no_excerpt"),build
 
 
 def android_result(db,binding):

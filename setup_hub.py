@@ -30,12 +30,14 @@ def probe(entry):
     info=replies[1]["serverInfo"]
     check(info["name"]==SERVICE,"Wrong MCP server")
     tools={t["name"]:t for t in replies[2]["tools"]}
-    check({"conversation","open_console","onboard_projects","memory","queue","list_sessions","list_projects","register_project","select_project","project_status","history","act","evidence"}
+    check({"conversation","open_console","onboard_projects","memory","queue","list_sessions","list_projects","register_project","select_project","project_status","build_status","history","act","evidence"}
           <= tools.keys(),"Missing hub tools")
     check(set(tools["onboard_projects"]["inputSchema"]["properties"]["op"]["enum"])==
           {"scan","link","create","init"},"Incomplete project onboarding")
     check({"brief","report_seq","offset","limit"}<=tools["history"]["inputSchema"]["properties"].keys(),
           "Missing report paging")
+    check(set(tools["build_status"]["inputSchema"]["required"])=={"project","binding"},
+          "Incorrect build status scope")
     props=tools["act"]["inputSchema"]["properties"]
     check("native" in props.get("session",{}).get("enum",[]),
           "Missing native session option")
@@ -69,6 +71,7 @@ def install(base, remove=False, app=APP):
     # Versions before 0.6 used a CLI-only second rule. Match complete shipped texts, never prefixes.
     prior_versions = {
         COORDINATOR_V1,
+        "a0abfa666175bf8b5e45d3c56dd3ca6cc6d20520400452550691840a5f6a2a98",  # 0.7.2
         "7a7248921b6e5caf6000623194933938e43df7891140cf9ae0e5924e699a7d8b",  # 0.7.1
         "3db40aaae2b9678e849ca348c18fb56bf3b5cb5f3bf88785f747589070a6b388",  # 0.7.0
         "6928445ec1a2571ed2c47a33773ca322e893d48526fa20c9dac0008c89a73423",  # 0.6.13–0.6.15
