@@ -5,6 +5,7 @@ from pathlib import Path
 
 from gempt import Project, STR, TOOLS, call_local, execute, load_config, require, serve, tool
 from projects import Registry
+import development
 import onboarding
 import sessions
 import native
@@ -45,7 +46,7 @@ class Hub:
              "Use act/discuss for read-only GPT feedback. Delegate code and tests via act/work. "
              "Do not run shell commands or edit files yourself. For review-only requests, use read tools only.",
              {"query":STR},["query"]),
-        tool("project_status","Return project path, branch, project_thread, models, counts, limits, read_sandbox_override and last_read_check (math/discuss), work_sandbox_override and last_write_check (work) for this binding. Verify the matching check and after_seq.",
+        tool("project_status","Return project path, branch, development (work-only settings), last_android_check (not a build), project_thread, models, counts, limits, read_sandbox_override and last_read_check (math/discuss), work_sandbox_override and last_write_check (work) for this binding. Verify the matching check and after_seq.",
              {"project":STR},["project"]),
         tool("list_sessions","GemPT native session metadata for this project and branch. "
              "Use select_project first. No transcript or model call.",
@@ -134,6 +135,10 @@ class Hub:
                 if ws.use_mxc(db,meta["binding"],read=role!="work"):
                     record["windows_sandbox"]="mxc"
                 key=meta["binding"]
+                if role=="work":
+                    options=development.settings(db,key)
+                    record.grant=development.validate(options,meta,reg)
+                    record["development"]=development.summary(options)
                 main=ws.project_thread(db,key)
             by_role=main["mode"]=="roles"
             if by_role:
@@ -162,7 +167,7 @@ class Hub:
                 return native.run(root,model,role,prompt,timeout,effort,record,*selected)
             return self.run(root,model,role,prompt,timeout,effort,record)
 
-        cfg=dict(self.cfg,allow_work=writable)
+        cfg=dict(self.cfg,allow_work=writable,work_binding=meta["binding"])
         if mode in (None,"native"):
             cfg["main_binding"]=meta["binding"]
         p=Project(Path(meta["root"]),cfg,guarded_worker,reg.home)
@@ -223,6 +228,8 @@ class Hub:
                     (SELECT max(seq) FROM events GROUP BY task) GROUP BY state"""))
                 models,overrides=ws.models(db,self.cfg)
                 return dict(meta,counts=counts,models=models,overrides=overrides,
+                            development=development.summary(development.settings(db,meta["binding"])),
+                            last_android_check=ws.android_result(db,meta["binding"]),
                             project_thread=ws.project_thread(db,meta["binding"]),
                             read_sandbox_override="mxc" if ws.use_mxc(db,meta["binding"],read=True) else None,
                             last_read_check=ws.last_read_check(db,meta["binding"]),

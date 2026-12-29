@@ -44,7 +44,11 @@ for line in sys.stdin:
             assert "echo" in a["command"] or "/bin/echo" in a["command"]
             assert "-I" not in a["command"]
         else:
-            assert policy["type"]=="workspaceWrite" and not policy["networkAccess"] and not policy["writableRoots"]
+            assert policy["type"]=="workspaceWrite"
+            if mode=="internet":
+                assert policy["networkAccess"] and len(policy["writableRoots"])==2
+            else:
+                assert not policy["networkAccess"] and not policy["writableRoots"]
             assert mode!="require_read"
         assert pathlib.Path(a["cwd"]).samefile(".")
         if mode=="helper":
@@ -93,7 +97,12 @@ for line in sys.stdin:
         if mode=="timeout":
             time.sleep(10)
         assert a["threadId"]==ident and a["sandboxPolicy"]["type"]==sandbox
-        assert a["sandboxPolicy"]["networkAccess"]==False and a["approvalPolicy"]=="never"
+        assert a["approvalPolicy"]=="never"
+        if mode=="internet" and sandbox=="workspaceWrite":
+            assert a["sandboxPolicy"]["networkAccess"] is True
+            assert a["sandboxPolicy"]["writableRoots"]==[str(db.parent/"cache"),os.environ["GRADLE_USER_HOME"]]
+        else:
+            assert not a["sandboxPolicy"]["networkAccess"] and not a["sandboxPolicy"].get("writableRoots")
         assert a["model"]==("reason" if sandbox=="readOnly" else "code")
         assert a["effort"]==("high" if sandbox=="readOnly" else "medium")
         tid=str(uuid.uuid4())
@@ -189,6 +198,28 @@ class NativeTest(unittest.TestCase):
         row=self.act(action,task,**kw)
         self.assertEqual(row["note"],"answer")
         return self.p.evidence(task,row["seq"])
+
+    def test_development_only_work_and_revoke_while_resuming(self):
+        base=self.root.parent
+        cache=base/"cache"
+        cache.mkdir()
+        def set_dev(enabled):
+            old=console.api(self.reg,self.cfg,dict(action="snapshot",project="demo"))
+            return console.api(self.reg,self.cfg,dict(action="development",project="demo",
+                binding=old["meta"]["binding"],previous=old["development"],
+                options=dict(network=enabled,gradle=enabled,roots=[str(cache)] if enabled else [])))
+        with patch.dict(os.environ,HOME=str(base),USERPROFILE=str(base)):
+            self.assertTrue(set_dev(True)["development"]["network"])
+            with patch.dict(os.environ,GEMPT_TEST_MODE="internet"):
+                read=self.report("math",task="separate",session="native")
+                self.assertNotIn("development",read)
+                first=self.report("work",session="native")
+                self.assertEqual(first["development"],dict(network=True,extra_count=1,gradle=True))
+                self.assertNotIn(str(cache),json.dumps(first))
+            set_dev(False)
+            second=self.report("work")
+            self.assertEqual(first["thread_id"],second["thread_id"])
+            self.assertFalse(second["development"]["network"])
 
     def test_long_native_report_hub_and_console(self):
         with patch.dict(os.environ,GEMPT_TEST_MODE="long"):

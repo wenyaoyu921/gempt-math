@@ -9,6 +9,8 @@ import sys
 import os
 
 import desktop
+import development
+import android_check
 import sandbox_check
 import sessions
 import threading
@@ -38,6 +40,8 @@ def snapshot(p,meta,task):
             FROM events e WHERE seq IN (SELECT max(seq) FROM events GROUP BY task)
             ORDER BY e.seq DESC""")]
         for t in tasks:
+            if t["state"]=="running":
+                t["activity"]=ws.live(db,t["seq"])
             t["title"]=redact(t["title"],110)
         if task is None and tasks:
             task=tasks[0]["task"]
@@ -50,7 +54,7 @@ def snapshot(p,meta,task):
                 item["note"]=redact(item["note"],16000)
                 if audit:
                     item["audit"]={k:audit.get(k) for k in (
-                        "report_chars","paged","entrypoint","transport","windows_sandbox","helper_launch_canceled","helper_exit_nonzero","patch_failed","git_ok","file_count","role","effort","duration_ms","usage","usage_source","exit_code","turn_completed",
+                        "development","report_chars","paged","entrypoint","transport","windows_sandbox","helper_launch_canceled","helper_exit_nonzero","patch_failed","git_ok","file_count","role","effort","duration_ms","usage","usage_source","exit_code","turn_completed",
                         "session_op","thread_scope","thread_id","turn_id","memory_ids","sandbox","estimated_usd","branch")}
                     item["audit"]["commands"]=[{k:c.get(k) for k in ("command","exit_code","status","later_patch")}
                                                for c in audit.get("commands",[])]
@@ -59,6 +63,9 @@ def snapshot(p,meta,task):
         limits=ws.limits(db,p.cfg)
         return dict(console_version=VERSION,meta=meta,models=models,overrides=overrides,queue=jobs,**ws.dispatch_status(db),notes=notes,
                     limits=limits,base_limits={k:p.cfg[k] for k in ws.DEFAULT_LIMITS},
+                    development=development.settings(db,meta["binding"]),
+                    gradle_cache=str(development.cache_dir(meta["binding"])),
+                    last_android_check=ws.android_result(db,meta["binding"]),
                     project_thread=ws.project_thread(db,meta["binding"]),
                     windows=sandbox_check.WINDOWS,mxc=ws.use_mxc(db,meta["binding"]),
                     read_mxc=ws.use_mxc(db,meta["binding"],read=True),
@@ -91,6 +98,35 @@ def api(reg,cfg,args):
         require(meta["binding"]==args.get("binding"),"项目或分支已变更，请刷新")
         text=p.report_text(task,args.get("report_seq"))
         return dict(text=redact(text,len(text)),chars=len(text))
+    if action=="android_check":
+        require(set(args)=={"action","project","binding","folders"} and args["binding"]==meta["binding"],
+                "项目或分支已变更，请刷新")
+        folders=sandbox_check.folders(args["folders"])
+        require(PROBE_LOCK.acquire(blocking=False),"已有自检运行中")
+        try:
+            with p.db() as db:
+                sessions.ensure_idle(db)
+                options=development.settings(db,meta["binding"])
+                mxc=ws.use_mxc(db,meta["binding"])
+            grant=development.validate(options,meta,reg)
+            def validate_android():
+                require(reg.resolve(key)==meta,"项目已变更，请刷新")
+                with p.db() as db:
+                    sessions.ensure_idle(db)
+                    require(options==development.settings(db,meta["binding"]) and
+                            mxc==ws.use_mxc(db,meta["binding"]),"请重新自检")
+            result=android_check.diagnose(p.root,validate_android,grant,folders,mxc)
+            validate_android()
+            with p.db() as db:
+                db.execute("BEGIN IMMEDIATE")
+                sessions.ensure_idle(db)
+                require(options==development.settings(db,meta["binding"]) and
+                        mxc==ws.use_mxc(db,meta["binding"]),"设置已变更，请重新自检")
+                db.execute("INSERT OR REPLACE INTO android_checks(binding,summary) VALUES(?,?)",
+                           (meta["binding"],json.dumps(result)))
+                return ws.android_result(db,meta["binding"])
+        finally:
+            PROBE_LOCK.release()
     if action in ("sandbox_check","read_check"):
         read=action=="read_check"
         require(not read or "folders" not in args,"只读自检不接受目录参数")
@@ -127,6 +163,8 @@ def api(reg,cfg,args):
                 require(ws.use_mxc(db,meta["binding"],read=read)==original,"沙箱设置已变更，请刷新")
                 if change:
                     ws.select_mxc(db,meta["binding"],target,read=read)
+                    if not read and original!=target:
+                        db.execute("DELETE FROM android_checks WHERE binding=?",(meta["binding"],))
                 result.update(mxc=ws.use_mxc(db,meta["binding"],read=read),tested_mxc=target)
                 if read:
                     ws.save_read_check(db,meta["binding"],after_seq,result)
@@ -141,7 +179,12 @@ def api(reg,cfg,args):
         require(meta["binding"]==args.get("binding"),"项目或分支已变更，请刷新")
         with p.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            if action=="project_thread":
+            if action=="development":
+                require(set(args)<={"action","project","binding","task","previous","options"}
+                        and reg.resolve(key)==meta,"请刷新后重新核对项目")
+                sessions.ensure_idle(db)
+                development.save(db,reg,meta,args.get("options"),args.get("previous"))
+            elif action=="project_thread":
                 require(reg.resolve(key)==meta,"项目已变更，请刷新")
                 sessions.select_main(db,meta,args.get("selection"),args.get("previous"))
             elif action=="limits":

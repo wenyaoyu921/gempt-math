@@ -81,7 +81,7 @@ function chart(){
 }
 function entries(rows,selected){
   return rows.length?rows.map(t=>`<button data-task="${esc(t.task)}" class="entry ${selected&&state.task===t.task?'selected':''}">
-   <div class="grow"><b class="ellipsis">${esc(t.task)}</b><p class="ellipsis">${esc(t.title)}</p><small>${esc(taskTime(t))} · ${t.turns} / ${state.rounds} 轮</small></div>${badge(t.state)}${icons("next",15)}</button>`).join(""):empty("tasks","暂无任务","在 Antigravity 中向 Gemini 提出第一项任务。");
+   <div class="grow"><b class="ellipsis">${esc(t.task)}</b><p class="ellipsis">${esc(t.title)}</p><small>${esc(taskTime(t))}${t.activity?` · ${esc(t.activity.label)} · 已结束 ${num(t.activity.commands)} 条命令、${num(t.activity.patches)} 次补丁操作`:""} · ${t.turns} / ${state.rounds} 轮</small></div>${badge(t.state)}${icons("next",15)}</button>`).join(""):empty("tasks","暂无任务","在 Antigravity 中向 Gemini 提出第一项任务。");
 }
 function note(n,compact=false){
   return `<div class="note"><div class="between"><div class="tags">${pill(kinds[n.kind])}${n.active?"":pill("待确认","pending")}</div><small>${esc(n.at.slice(5,10))}</small></div>
@@ -161,12 +161,84 @@ async function threadEditor(){
    },"保存设置");
  }catch(e){toast(e.message)}
 }
+function devLabel(d){
+ return [d.network?"允许联网":"离线",d.gradle?"Gradle 专用缓存":"Gradle 默认缓存",
+   (d.roots?.length??d.extra_count??0)+" 个额外目录"].join(" · ");
+}
+function devEditor(){
+ const {meta,development:previous,gradle_cache}=state;
+ modal("开发权限",`<div class="access-target"><h3>${esc(meta.name)} · ${esc(meta.branch)}</h3><p>${esc(meta.root)}</p></div>
+  <p>仅影响此绑定后续的工程任务。讨论和推导始终只读。不要给不信任的项目授权。</p>
+  <label class="toggle"><input type="checkbox" name="network" ${previous.network?"checked":""}>允许工程命令联网</label>
+  <small>可下载依赖，也能向外发送数据。此权限不限制域名，不会自动配置代理。</small>
+  <label class="toggle"><input type="checkbox" name="gradle" ${previous.gradle?"checked":""}>使用项目专用 Gradle 缓存</label>
+  <small>创建并授权下方目录，设置本轮 GRADLE_USER_HOME。首次使用通常需要联网。关闭后保留缓存。</small>
+  <p class="cache-path">${esc(gradle_cache)}</p>
+  <label>额外可写目录（可选）<textarea name="roots" rows="3" placeholder="每行一个已有的绝对路径，最多 4 个">${esc(previous.roots.join("\n"))}</textarea></label>
+  <small>允许修改或删除所列目录中的文件。建议只选专用目录，避免个人配置、共享缓存和凭据。</small>`,
+  data=>{
+    if(meta.binding!==state?.meta.binding)return;
+    const options={network:data.network==="on",gradle:data.gradle==="on",
+      roots:data.roots.split(/\r?\n/).map(s=>s.trim()).filter(Boolean)};
+    if(options.network===previous.network&&options.gradle===previous.gradle&&JSON.stringify(options.roots)===JSON.stringify(previous.roots)){
+      toast("设置未变");return;
+    }
+    const apply=()=>{if(meta.binding===state?.meta.binding)change({action:"development",options,previous})};
+    const expand=options.network&&!previous.network||options.gradle&&!previous.gradle||options.roots.some(p=>!previous.roots.includes(p));
+    if(!expand){apply();return}
+    modal("确认新增权限",`<h3>${esc(meta.name)} · ${esc(meta.branch)}</h3><p>${esc(devLabel(options))}</p>
+      ${options.network?'<p class="access-queue">联网适用于整个工程任务，命令和构建脚本可能将可读数据发送到外部。</p>':""}
+      ${[...(options.gradle?[gradle_cache]:[]),...options.roots].map(x=>`<p class="cache-path">可写 · ${esc(x)}</p>`).join("")}
+      <small>保存后持续有效，包括后续启动的队列任务。可在开发权限中取消勾选或移除目录。</small>`,apply,"确认并保存");
+  },"保存设置");
+}
+function androidRows(r){
+ if(!r.items)return `<p class="access-queue">未能完成环境检查。${esc(r.hints?.join("、")||"请检查沙箱能否启动 Python")}</p>`;
+ const labels={java:"Java 版本",platform:"Android SDK 平台",tools:"构建工具 aapt2",wrapper:"Gradle Wrapper 文件",
+   distribution:"Wrapper 对应的本地 Gradle",cache_write:"Gradle 用户目录临时写入",compose:"Compose 缓存",room:"Room 缓存",ksp:"KSP 缓存"};
+ const hints={missing:"未找到",unknown:"未确认",no:"不可写",unavailable:"无法运行 Java 检测",not_directory:"并非目录"};
+ return Object.entries(r.items).map(([k,v])=>{
+  const dir=k.startsWith("dir"),name=dir?"Java 可写 · "+r.folders[Number(k.slice(3))]:labels[k];
+  const ok=v==="yes"||/^\d+$/.test(v);
+  return `<div class="android-row"><span>${esc(name)}</span>${pill(v==="yes"?(dir||k==="cache_write"?"通过":"已找到"):esc(hints[v]||v),ok?"good":"pending")}</div>`;
+ }).join("");
+}
+function androidReport(result){
+ const dialog=$("#edit");
+ dialog.innerHTML=`<h2>Android 环境</h2><p>${esc(result.at_utc)} UTC · ${result.mxc?"MXC":"跟随 Codex"} · 离线检查</p>
+   ${androidRows(result)}
+   <p>检查的是沙箱中找到的 Java。Gradle 实际使用的 JDK 可能不同。缓存命中不代表依赖版本齐全，打包仍需单独验证。</p>
+   <div class="actions"><button id="dismiss" class="primary">关闭</button></div>`;
+ $("#dismiss").onclick=()=>dialog.close();dialog.showModal();
+}
+function androidEditor(){
+ const {meta,last_android_check:last,last_write_check:prior}=state;
+ const target=(last?.folders||prior?.requested_folders||[]).filter(s=>s!==".");
+ modal("Android 自检",`<h3>${esc(meta.name)} · ${esc(meta.branch)}</h3>
+   <p>在当前沙箱中检查 Java、SDK、Gradle 和常见依赖缓存。用 Java 核对模块目录，并在项目根和已有的 Gradle 用户目录试写和清理临时项。</p>
+   <label>模块目录 · 每行一个，最多 6 个<textarea name="folders" rows="4">${esc((target.length?target:["app"]).join("\n"))}</textarea></label>
+   <small>根目录自动包含。不运行项目构建脚本，不下载依赖，不调用模型。</small>`,async data=>{
+    if(locked||meta.binding!==state?.meta.binding)return;
+    locked=true;request++;
+    const controls=["#android","#project","#exit","#pause","#refresh"].map($);
+    controls.forEach(b=>b.disabled=true);$("#android").textContent="检查中…";
+    try{
+     const result=await call({action:"android_check",project:meta.project,binding:meta.binding,
+                 folders:data.folders.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)});
+     state.last_android_check=result;
+     androidReport(result);
+    }catch(e){toast(e.message)}
+    finally{locked=false;controls.forEach(b=>b.disabled=false);render()}
+   },"开始自检");
+}
 function home(){
  const s=state,m=s.meta,writable=m.access==="work";
  return `<div class="heading project-head"><div><div class="title"><h1>${esc(m.name)}</h1>${pill(writable?"可写":"只读",writable?"pending":"good")}
    <span class="pill">${icons("branch",13)}${esc(m.branch)}</span>${s.windows?pill("只读 · "+(s.read_mxc?"MXC":"跟随 Codex"),""):""}${s.windows&&writable?pill("写入 · "+(s.mxc?"MXC":"跟随 Codex"),""):""}${s.paused?pill("已暂停派发","paused"):""}</div><p>${esc(m.root)}</p></div>
    <div class="actions"><button id="threads" ${oldConsole(s)?"disabled":""}>项目主对话</button><button id="limits">派发设置</button><button id="readcheck">只读自检</button>${writable?`<button id="sandbox">${icons("play",14)}写入自检</button>`:""}<button id="access" class="${writable?"":"primary"}" title="修改此项目的执行权限">${icons(writable?"lock":"unlock",16)}${writable?"恢复只读":"设为可写"}</button></div></div>
    <div class="limit-summary"><span>对话 <b>${esc(threadSummary(s.project_thread))}</b></span><span>每个任务 <b>${s.limits.rounds} 轮</b></span><span>每日 <b>${s.limits.daily} 次</b></span><span>单次超时 <b>${durationLabel(s.limits.timeout)}</b></span><span>连续失败 <b>${s.consecutive_failures} / ${s.failure_limit}</b></span></div>
+   ${writable&&s.development&&!oldConsole(s)?`<section class="dev-strip"><div><b>工程环境</b><p>${esc(devLabel(s.development))}</p></div>
+   <div class="actions">${s.last_android_check?'<button class="link" id="android-last">上次自检结果</button>':""}<button id="dev">开发权限</button><button id="android">Android 自检</button></div></section>`:""}
    ${s.last_read_check?`<p class="check-summary">最近只读自检 · ${esc(s.last_read_check.at_utc)} UTC · ${s.last_read_check.tested_override==="mxc"?"MXC":"跟随 Codex"} · ${s.last_read_check.ok?"通过":"未通过"}</p>`:""}
    ${writable&&s.last_write_check?`<p class="check-summary">最近写入自检 · ${esc(s.last_write_check.at_utc)} UTC · ${s.last_write_check.tested_override==="mxc"?"MXC":"跟随 Codex"} · ${s.last_write_check.ok?"通过":"未通过"} · 已检查 ${s.last_write_check.checks.length} 个目录</p>`:""}
    ${routes()}<div class="grid"><section class="card"><div class="section"><h2>最近任务</h2>${link("tasks","查看全部")}</div><div class="list">${entries(s.tasks.slice(0,6))}</div></section>
@@ -177,6 +249,7 @@ function event(e){
   let audit="";
   if(a){
     const details=[a.branch,a.entrypoint,a.transport,a.thread_scope==="project"?"项目主对话":a.thread_scope==="role"?"角色主对话":null,a.sandbox,a.windows_sandbox,a.session_op,a.duration_ms!=null?(a.duration_ms/1000).toFixed(1)+" s":null,a.usage?num(a.usage.total)+" Token":null].filter(Boolean);
+    if(a.development)details.push(devLabel(a.development));
     const check=a.sandbox==="read-only"?"只读自检":"写入自检";
     if(a.helper_exit_nonzero)details.push("沙箱设置助手异常退出 · 请核对当前分支的"+check);
     if(a.helper_launch_canceled)details.push("最后一条命令的沙箱设置助手启动已取消 · 请核对本项目的"+check);
@@ -266,6 +339,7 @@ function checkSandbox(read=false){
    try{
     const result=await call({...(read?{action:"read_check"}:{action:"sandbox_check",folders}),project:id,binding,mode:data.mode||"current"});
     if(state?.meta.binding===binding){
+     if(!read&&state.mxc!==result.mxc)state.last_android_check=null;
      state[read?"read_mxc":"mxc"]=result.mxc;
      state[read?"last_read_check":"last_write_check"]=read?result.last_read_check:result.last_write_check;
     }
@@ -325,7 +399,8 @@ async function change(data){
   const result=await call({...data,project:project(),binding:state.meta.binding,task:page==="tasks"?task:""});
   if(result.meta.project===project()){
    state=result;render();
-   if(data.action==="project_thread")toast(threadReceipt(result.project_thread,data.selection));
+   if(data.action==="development")toast("已保存 · "+devLabel(result.development));
+   else if(data.action==="project_thread")toast(threadReceipt(result.project_thread,data.selection));
    else toast(data.action==="access"?(result.meta.access==="work"?"已设为可写":"已恢复只读")+"，请让 Gemini 重新选择项目":"已更新本机设置");
   }
  }catch(e){toast(e.message)}
@@ -398,6 +473,9 @@ document.addEventListener("click",e=>{
   return refresh(true);
  }
  if(!state)return;
+ if(b.id==="dev"){devEditor();return}
+ if(b.id==="android"){androidEditor();return}
+ if(b.id==="android-last"){androidReport(state.last_android_check);return}
  if(d.report){readReport(Number(d.report));return}
  if(b.id==="threads"){threadEditor();return}
  if(b.id==="limits"){limitsEditor();return}

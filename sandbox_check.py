@@ -12,10 +12,12 @@ from evidence import helper_exit_nonzero, helper_launch_canceled
 WINDOWS=sys.platform=="win32"
 
 
-def policy(role):
+def policy(role,grant=None):
     value=dict(type="workspaceWrite" if role=="work" else "readOnly",networkAccess=False)
     if role=="work":
         value.update(writableRoots=[],excludeSlashTmp=False,excludeTmpdirEnvVar=False)
+        if grant:
+            value.update(networkAccess=grant["network"],writableRoots=grant["roots"])
     return value
 
 
@@ -173,7 +175,7 @@ def probe(client,write=False,folder=".",*,read=False):
             exe=exe.with_name("python.exe")
         command=[str(exe),"-I","-S","-B","-c",PROBE,str(client.root),folder,token] if write else ping_command(token)
         result=client.request("command/exec",dict(command=command,cwd=str(client.root),
-                              sandboxPolicy=policy("discuss" if read else "work"),timeoutMs=20000))
+                              sandboxPolicy=policy("discuss" if read else "work",getattr(client,"grant",None)),timeoutMs=20000))
         if result.get("exitCode")!=0 or result.get("stdout","").strip()!=token:
             marker=re.fullmatch(r"GEMPT:(path|create|verify|mkdir|cleanup):(\d{1,5})",
                                 result.get("stdout","").strip())

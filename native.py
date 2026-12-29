@@ -11,6 +11,7 @@ import time
 import uuid
 
 import evidence
+import development
 import sandbox_check
 
 
@@ -40,7 +41,8 @@ def check_thread(thread, root, expected=None):
 
 
 class Client:
-    def __init__(self,root,timeout,blocked=(),*,mxc=False):
+    def __init__(self,root,timeout,blocked=(),*,mxc=False,grant=None):
+        self.grant=grant
         self.mxc=mxc
         self.root=root
         self.blocked=blocked
@@ -60,7 +62,7 @@ class Client:
         self.proc=subprocess.Popen([exe,"app-server","--stdio",*overrides,
             "-c",'approval_policy="never"',"-c",'sandbox_mode="read-only"',
             "-c","features.multi_agent=false","-c","features.apps=false"],
-            cwd=self.root,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+            cwd=self.root,env=development.environment(self.grant),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
         self.reader=threading.Thread(target=self._read,daemon=True)
         self.reader.start()
         # A blocked stdin write must also respect the turn deadline.
@@ -68,7 +70,7 @@ class Client:
         self.timer.daemon=True
         self.timer.start()
         try:
-            self.request("initialize",dict(clientInfo=dict(name="gempt",version="0.6.15"),capabilities={}))
+            self.request("initialize",dict(clientInfo=dict(name="gempt",version="0.7.0"),capabilities={}))
             self.send(dict(method="initialized",params={}))
             return self
         except BaseException:
@@ -191,7 +193,7 @@ class Client:
         return ident
 
     def turn(self,ident,model,role,effort,prompt,record):
-        policy=sandbox_check.policy(role)
+        policy=sandbox_check.policy(role,self.grant)
         params=dict(threadId=ident,cwd=str(self.root),model=model,approvalPolicy="never",
                     sandboxPolicy=policy,input=[dict(type="text",text=prompt,text_elements=[])])
         if effort:
@@ -208,7 +210,7 @@ class Client:
                 require(turn,"Missing turn ID")
                 record["turn_id"]=turn
                 break
-            if msg.get("method") in ("item/completed","turn/completed","thread/tokenUsage/updated"):
+            if msg.get("method") in ("item/started","item/completed","turn/completed","thread/tokenUsage/updated"):
                 require(len(early)<128,"Too many early notifications")
                 early.append(msg)
         final=""
@@ -243,6 +245,9 @@ class Client:
                     lines.append(b'{"type":"turn.completed"}')
                     require(final.strip(),"Empty native final answer. Check the thread and turn IDs.")
                     return final.strip()
+                if (method in ("item/started","item/completed") and data.get("turnId")==turn
+                        and hasattr(record,"observe")):
+                    record.observe(method,data.get("item") or {})
                 if method!="item/completed" or data.get("turnId")!=turn:
                     continue
                 item=data["item"]
@@ -261,15 +266,15 @@ class Client:
 
 
 @contextlib.contextmanager
-def isolated(root,timeout,*,mxc=False):
+def isolated(root,timeout,*,mxc=False,grant=None):
     deadline=time.monotonic()+timeout
-    with Client(root,timeout,mxc=mxc) as client:
+    with Client(root,timeout,mxc=mxc,grant=grant) as client:
         enabled=client.enabled_servers()
         if not enabled:
             yield client
             return
     # Codex merges configuration maps. Disable each configured MCP server by name.
-    with Client(root,deadline-time.monotonic(),enabled,mxc=mxc) as client:
+    with Client(root,deadline-time.monotonic(),enabled,mxc=mxc,grant=grant) as client:
         require(not client.enabled_servers(),"Nested Codex MCP servers remain enabled. No turn sent.")
         yield client
 
@@ -280,7 +285,8 @@ def run(root,model,role,prompt,timeout,effort,record,mode,source,*,pin=None,titl
     if mode=="resume":
         record["requested_thread"]=source
     mxc=record.get("windows_sandbox")=="mxc"
-    with isolated(root,timeout,mxc=mxc) as client:
+    grant=getattr(record,"grant",None) if role=="work" else None
+    with isolated(root,timeout,mxc=mxc,grant=grant) as client:
         if pin and mode=="start":
             pin("","starting")
         ident=client.open(mode,source,model,role)

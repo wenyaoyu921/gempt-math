@@ -91,3 +91,9 @@ dialog:has(#full-report){width:min(880px,94vw)}
 .pause-alert{background:#fff5e4;border:1px solid #f2d2a5;color:#834312;border-radius:12px;padding:14px 18px;margin-bottom:20px}
 .pause-alert p{color:inherit;margin:3px 0 0}
 .check-summary{margin:-5px 0 18px;font-size:13px;color:var(--sub)}
+.dev-strip{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:#eaf4f0;border:1px solid #d5e7de;padding:14px 18px;border-radius:12px;margin-bottom:18px}
+.dev-strip p,.cache-path{font-size:13px;color:var(--sub);overflow-wrap:anywhere}
+dialog label.toggle{display:flex;align-items:center;gap:9px;color:var(--dark);font-size:14px;font-weight:600}
+dialog .toggle input{width:17px;height:17px;accent-color:var(--teal)}
+.android-row{display:flex;align-items:center;gap:10px;justify-content:space-between;margin:10px 0;overflow-wrap:anywhere}
+.android-row .pill{flex-shrink:0}

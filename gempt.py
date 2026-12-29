@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import json
 import os
+import os
 from pathlib import Path
 import re
 import shutil
@@ -17,7 +18,7 @@ import time
 import workspace as ws
 import evidence as audit
 
-VERSION = "0.6.15"
+VERSION = "0.7.0"
 
 
 def dump(obj):
@@ -50,6 +51,38 @@ BRIEFS = {
         "报告改动、命令、结果、补丁异常和局限。禁止模拟输出。遇到数学分歧停止并报告。"),
 }
 
+def stream_exec(cmd,root,prompt,timeout,record,env):
+    """Drain CLI JSONL as it arrives. Preserve original stdout for final evidence."""
+    buffer=bytearray()
+    def collect(pipe):
+        with pipe:
+            for line in pipe:
+                buffer.extend(line)
+                try:
+                    msg=json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(msg,dict) and msg.get("type") in ("item.started","item.completed"):
+                    if isinstance(msg.get("item"),dict):
+                        record.observe(msg["type"],msg["item"])
+    read,write=os.pipe()
+    reader=threading.Thread(target=collect,args=(os.fdopen(read,"rb"),),daemon=True)
+    reader.start()
+    try:
+        with os.fdopen(write,"wb") as output:
+            proc=subprocess.run(cmd,cwd=root,input=prompt.encode(),timeout=timeout,
+                                stdout=output,stderr=subprocess.PIPE,env=env)
+    except subprocess.TimeoutExpired as exc:
+        reader.join(4)
+        exc.output=bytes(buffer)
+        raise
+    reader.join(4)
+    if reader.is_alive():
+        raise ValueError("CLI output did not close. Check workspace before retrying.")
+    proc.stdout=bytes(buffer) or proc.stdout
+    return proc
+
+
 def execute(root, model, role, prompt, timeout, effort="", record=None):
     exe = shutil.which("codex")
     require(exe, "Codex CLI missing")
@@ -69,9 +102,20 @@ def execute(root, model, role, prompt, timeout, effort="", record=None):
         else:
             overrides=audit.sandbox_override()
         cmd[-1:-1] = ["--json", "-c", 'approval_policy="never"', *overrides]
+        env=None
+        grant=getattr(record,"grant",None) if role=="work" else None
+        if grant:
+            import development
+            env=development.environment(grant)
+            cmd[-1:-1]=["-c","sandbox_workspace_write.network_access="+json.dumps(grant["network"])]
+            for folder in grant["roots"]:
+                cmd[-1:-1]=["--add-dir",folder]
         try:
-            proc = subprocess.run(cmd, cwd=root, input=prompt.encode(), timeout=timeout,
-                                  capture_output=True)
+            if getattr(record,"notify",None):
+                proc=stream_exec(cmd,root,prompt,timeout,record,env)
+            else:
+                proc = subprocess.run(cmd, cwd=root, input=prompt.encode(), timeout=timeout,
+                                      capture_output=True,env=env)
         except subprocess.TimeoutExpired as exc:
             audit.collect(record, exc.stdout, exc.stderr, None)
             record["timeout"] = True
@@ -149,6 +193,37 @@ def state_path(root, home):
     return Path(home or Path.home()/".gempt") / key / "state.sqlite3"
 
 
+class RunRecord(dict):
+    """Only fixed labels and counters go into history before the final report."""
+    grant=None
+    notify=None
+    commands=patches=0
+
+    def observe(self,method,item):
+        kind=item.get("type")
+        done=method in ("item.completed","item/completed")
+        if kind in ("commandExecution","command_execution"):
+            self.commands+=int(done)
+            command=item.get("command")
+            gradle=isinstance(command,str) and re.match(
+                r"^\s*(?:\.[/\\])?gradle(?:w)?(?:\.bat)?(?:\s|$)",command,re.I)
+            if not done:
+                label="命令已启动"
+            elif item.get("exitCode",item.get("exit_code"))==0 and item.get("status")=="completed":
+                label="一条命令成功结束"
+            else:
+                label="一条命令结束，待核查"
+            if gradle:
+                label="Gradle "+label
+        elif kind in ("fileChange","file_change"):
+            self.patches+=int(done)
+            label="补丁操作结束，待核查" if done else "补丁操作已启动"
+        else:
+            return
+        if self.notify:
+            self.notify(label,self.commands,self.patches)
+
+
 class Project:
     def __init__(self, root, cfg, run=execute, home=None):
         self.root = Path(root).resolve(strict=True)
@@ -211,6 +286,8 @@ class Project:
                                 (ident,)).fetchone()
                 item=dict(task=ident,seq=event["seq"],state=event["state"],at=event["at"],
                           goal=audit.redact(goal["note"],300))
+                if event["state"]=="running":
+                    item["activity"]=ws.live(db,event["seq"])
                 if event["action"] in ("report","accept"):
                     request=db.execute("""SELECT note FROM events WHERE task=? AND state='running'
                         ORDER BY seq DESC LIMIT 1""",(ident,)).fetchone()
@@ -278,6 +355,8 @@ class Project:
                     cap=ws.limits(db,self.cfg)["rounds"]
                     rows[-1].update(rounds_used=used,rounds_limit=cap,
                                     rounds_remaining=max(0,cap-used),**ws.dispatch_status(db))
+                if rows and rows[-1]["state"]=="running":
+                    rows[-1]["activity"]=ws.live(db,rows[-1]["seq"])
                 return rows
             return [dict(r) for r in db.execute("""SELECT seq,task,state,model,at,
                 substr(note,1,160) AS summary FROM events WHERE seq IN
@@ -322,6 +401,7 @@ class Project:
                         FROM events e LEFT JOIN run_timeouts t ON t.run_seq=e.seq WHERE e.seq=?""",
                         (version,)).fetchone()
                     require(elapsed > (seconds or self.cfg["timeout"])+30, "Still running")
+                    db.execute("DELETE FROM activity WHERE run_seq=?",(version,))
                     ws.finish_dispatch(db,True)
                 db.execute("INSERT INTO events(task,action,note,state) VALUES(?,?,?,?)",
                            (task,action,note,end))
@@ -352,6 +432,16 @@ class Project:
                 ORDER BY seq DESC LIMIT 6""",(task,))]
             confirmed=ws.context(db,role)
             brief = "GemPT · "+task+" · "+role+"  "+BRIEFS[role]
+            if role=="work" and self.cfg.get("work_binding"):
+                import development
+                options=development.settings(db,self.cfg["work_binding"])
+                if options["network"]:
+                    brief=brief.replace("，不联网安装","")
+                    brief+=" 允许联网获取任务必需的可信依赖。禁止上传项目内容或凭据，不要强制离线。"
+                else:
+                    brief+=" 命令按离线策略执行。缺依赖时列出首个缺项和原始错误，不反复尝试。"
+                if options["gradle"]:
+                    brief+=" Gradle 使用专用 GRADLE_USER_HOME，保留该变量。"
             key=self.cfg.get("main_binding")
             handover=None
             if key:
@@ -392,8 +482,18 @@ class Project:
             db.execute("INSERT INTO run_timeouts VALUES(?,?)",(seq,limits["timeout"]))
         def worker():
             start=time.monotonic()
-            record = dict(task=task,run_seq=seq,role=role,model=model,effort=effort,limits=limits,
+            def notify(label,commands,patches):
+                try:
+                    with self.db() as db:
+                        db.execute("""INSERT OR REPLACE INTO activity(run_seq,label,commands,patches)
+                            SELECT ?,?,?,? WHERE ?=(SELECT max(seq) FROM events WHERE task=?)""",
+                            (seq,label,commands,patches,seq,task))
+                except sqlite3.Error:
+                    pass  # Progress is best-effort. Never retry a worker because a display update failed.
+            record = RunRecord(task=task,run_seq=seq,role=role,model=model,effort=effort,limits=limits,
                           memory_ids=[n["id"] for n in confirmed])
+            if self.cfg.get("work_binding"):
+                record.notify=notify
             if job is not None:
                 record["queue_id"]=job["id"]
             try:
@@ -414,6 +514,7 @@ class Project:
             record["estimated_usd"]=ws.cost(self.cfg,model,record.get("usage"))
             with self.db() as conn:
                 conn.execute("BEGIN IMMEDIATE")
+                conn.execute("DELETE FROM activity WHERE run_seq=?",(seq,))
                 latest = conn.execute("SELECT max(seq) FROM events WHERE task=?",(task,)).fetchone()[0]
                 if latest == seq:
                     result = conn.execute("INSERT INTO events(task,action,note,state,model) VALUES(?,?,?,?,?)",
@@ -451,7 +552,7 @@ def tool(name, description, props, required):
 
 STR = {"type":"string"}
 TOOLS = [
-    tool("history","For a plain-language progress update use brief=true (optional task). Compare changes with "
+    tool("history","For progress use brief=true (optional task). While running use activity only, never narrate repeated polls. Compare changes with "
          "the user's goal, verify important claims, explain impact, limitations and next step in your own words. "
          "Never paste reports or file inventories. Omit task for overview. With task, check latest seq and rounds_remaining before acting. For preview=true, "
          "pass task, report_seq and offset=0 to read the full report in pages; follow next_offset until null. "

@@ -20,6 +20,9 @@ FAILURE_LIMIT = 3
 
 
 def setup(db):
+    db.execute("CREATE TABLE IF NOT EXISTS development(binding TEXT PRIMARY KEY, options TEXT NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS android_checks(binding TEXT PRIMARY KEY, summary TEXT NOT NULL, at TEXT DEFAULT CURRENT_TIMESTAMP)")
+    db.execute("CREATE TABLE IF NOT EXISTS activity(run_seq INTEGER PRIMARY KEY, label TEXT, commands INTEGER, patches INTEGER, at TEXT DEFAULT CURRENT_TIMESTAMP)")
     # Additive upgrades: existing events and audit rows are never rewritten.
     db.execute("""CREATE TABLE IF NOT EXISTS memories(
         id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, body TEXT NOT NULL,
@@ -45,6 +48,16 @@ def setup(db):
         binding TEXT PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP, summary TEXT NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS write_checks(
         binding TEXT PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP, summary TEXT NOT NULL)""")
+
+
+def live(db,seq):
+    row=db.execute("SELECT label,commands,patches,at AS at_utc FROM activity WHERE run_seq=?",(seq,)).fetchone()
+    return dict(row) if row else None
+
+
+def android_result(db,binding):
+    row=db.execute("SELECT at,summary FROM android_checks WHERE binding=?",(binding,)).fetchone()
+    return dict(at_utc=row[0],**json.loads(row[1])) if row else None
 
 
 def thread_slot(db,binding):
