@@ -18,7 +18,7 @@ import time
 import workspace as ws
 import evidence as audit
 
-VERSION = "0.7.0"
+VERSION = "0.7.1"
 
 
 def dump(obj):
@@ -384,6 +384,7 @@ class Project:
         validate_request(task,version,note)
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
+            require(not ws.building(db),"本机构建中，请稍后重试")
             rows = list(db.execute("SELECT * FROM events WHERE task=? ORDER BY seq",(task,)))
             state = rows[-1]["state"] if rows else "new"
             require(version == (rows[-1]["seq"] if rows else 0), "Stale version. Read history.")

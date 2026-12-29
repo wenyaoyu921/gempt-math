@@ -1,4 +1,7 @@
 """Local project controls. All durable state lives beside the task log."""
+import contextlib
+import sqlite3
+from pathlib import Path
 import json
 import math
 import re
@@ -20,6 +23,10 @@ FAILURE_LIMIT = 3
 
 
 def setup(db):
+    db.execute("CREATE TABLE IF NOT EXISTS repo_checks(binding TEXT PRIMARY KEY, summary TEXT NOT NULL, at TEXT DEFAULT CURRENT_TIMESTAMP)")
+    db.execute("""CREATE TABLE IF NOT EXISTS host_builds(
+        id INTEGER PRIMARY KEY, binding TEXT NOT NULL, state TEXT NOT NULL, summary TEXT NOT NULL,
+        detail TEXT DEFAULT '', shared INTEGER DEFAULT 0, at TEXT DEFAULT CURRENT_TIMESTAMP)""")
     db.execute("CREATE TABLE IF NOT EXISTS development(binding TEXT PRIMARY KEY, options TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS android_checks(binding TEXT PRIMARY KEY, summary TEXT NOT NULL, at TEXT DEFAULT CURRENT_TIMESTAMP)")
     db.execute("CREATE TABLE IF NOT EXISTS activity(run_seq INTEGER PRIMARY KEY, label TEXT, commands INTEGER, patches INTEGER, at TEXT DEFAULT CURRENT_TIMESTAMP)")
@@ -53,6 +60,46 @@ def setup(db):
 def live(db,seq):
     row=db.execute("SELECT label,commands,patches,at AS at_utc FROM activity WHERE run_seq=?",(seq,)).fetchone()
     return dict(row) if row else None
+
+
+def repo_result(db,binding):
+    row=db.execute("SELECT at,summary FROM repo_checks WHERE binding=?",(binding,)).fetchone()
+    return dict(at_utc=row[0],**json.loads(row[1])) if row else None
+
+
+def build_guard(path):
+    # The OS drops this independent transaction on crash. The task DB stays responsive.
+    db=sqlite3.connect(Path(path).with_name("building.sqlite3"),timeout=0,check_same_thread=False)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        return db
+    except BaseException:
+        db.close()
+        raise
+
+
+def building(db):
+    if not db.execute("SELECT 1 FROM host_builds WHERE state='running' LIMIT 1").fetchone():
+        return False
+    path=db.execute("PRAGMA database_list").fetchone()[2]
+    try:
+        with contextlib.closing(build_guard(path)):
+            return False
+    except sqlite3.OperationalError:
+        return True
+
+
+def host_result(db,binding,*,local=False):
+    row=db.execute("SELECT * FROM host_builds WHERE binding=? ORDER BY id DESC LIMIT 1",(binding,)).fetchone()
+    if not row:
+        return None
+    state=row["state"]
+    if state=="running" and not building(db):
+        state="interrupted"
+    data=dict(id=row["id"],at_utc=row["at"],state=state,shared=bool(row["shared"]),**json.loads(row["summary"]))
+    if local or row["shared"]:
+        data["error_excerpt"]=row["detail"]
+    return data
 
 
 def android_result(db,binding):

@@ -87,6 +87,7 @@ def save(db, reg, meta, options, previous):
     check(previous==settings(db,meta["binding"]),"开发权限已变更，请刷新")
     validate(options,meta,reg,create=True)
     db.execute("INSERT OR REPLACE INTO development VALUES(?,?)",(meta["binding"],json.dumps(options)))
+    db.execute("DELETE FROM repo_checks WHERE binding=?",(meta["binding"],))
     db.execute("DELETE FROM android_checks WHERE binding=?",(meta["binding"],))
 
 

@@ -11,6 +11,8 @@ import os
 import desktop
 import development
 import android_check
+import repo_check
+import host_build
 import sandbox_check
 import sessions
 import threading
@@ -65,6 +67,8 @@ def snapshot(p,meta,task):
                     limits=limits,base_limits={k:p.cfg[k] for k in ws.DEFAULT_LIMITS},
                     development=development.settings(db,meta["binding"]),
                     gradle_cache=str(development.cache_dir(meta["binding"])),
+                    last_host_build=ws.host_result(db,meta["binding"],local=True),
+                    last_repo_check=ws.repo_result(db,meta["binding"]),
                     last_android_check=ws.android_result(db,meta["binding"]),
                     project_thread=ws.project_thread(db,meta["binding"]),
                     windows=sandbox_check.WINDOWS,mxc=ws.use_mxc(db,meta["binding"]),
@@ -86,7 +90,13 @@ def api(reg,cfg,args):
     if action=="access":
         require(set(args)<={"action","project","binding","access","task"} and
                 args.get("access") in ("read-only","work"), "请选择只读或可写")
-        meta=reg.set_access(key,args["access"],args.get("binding"))
+        def permission_guard(old):
+            with Project(Path(old["root"]),cfg,home=reg.home).db() as db:
+                require(not ws.building(db),"请等待本机构建结束")
+        # The registry transaction serializes competing permission changes.
+        # Only a concurrent check or native confirmation should reject this action.
+        require(not PROBE_LOCK.locked(),"已有检查或授权进行中，请稍后重新确认")
+        meta=reg.set_access(key,args["access"],args.get("binding"),guard=permission_guard)
     else:
         meta=reg.resolve(key)
     p=Project(Path(meta["root"]),cfg,home=reg.home)
@@ -98,6 +108,51 @@ def api(reg,cfg,args):
         require(meta["binding"]==args.get("binding"),"项目或分支已变更，请刷新")
         text=p.report_text(task,args.get("report_seq"))
         return dict(text=redact(text,len(text)),chars=len(text))
+    if action in ("host_build","host_cancel","host_share","repo_check"):
+        binding=meta["binding"]
+        require(meta["access"]=="work" and binding==args.get("binding"),"项目权限或分支已变更")
+        extra={"host_cancel":{"id"},"host_share":{"id","share"}}.get(action,set())
+        require(set(args)=={"action","project","binding"}|extra,"无效请求")
+        if action in ("host_cancel","host_share"):
+            with p.db() as db:
+                db.execute("BEGIN IMMEDIATE")
+                last=ws.host_result(db,binding,local=True)
+                require(last and type(args["id"]) is int and last["id"]==args["id"],"请核对最新构建")
+                if action=="host_share":
+                    require(last["error_excerpt"] and type(args["share"]) is bool,"没有可共享的摘要")
+                    db.execute("UPDATE host_builds SET shared=? WHERE id=?",(args["share"],args["id"]))
+                else:
+                    require(last["state"]=="running","构建已结束")
+            if action=="host_cancel":
+                host_build.cancel(p,args["id"])
+            return {"ok":True}
+        require(PROBE_LOCK.acquire(blocking=False),"已有检查或授权进行中")
+        try:
+            if action=="host_build":
+                host_build.start(p,reg,meta)
+                return {"ok":True}
+            with p.db() as db:
+                sessions.ensure_idle(db)
+                options=development.settings(db,binding)
+                mxc=ws.use_mxc(db,binding)
+            require(options["network"],"请先允许工程命令联网")
+            grant=development.validate(options,meta,reg)
+            def same(db):
+                sessions.ensure_idle(db)
+                require(reg.resolve(key)==meta and options==development.settings(db,binding)
+                        and mxc==ws.use_mxc(db,binding),"项目或设置已变更，请重新测试")
+            def validate_network():
+                with p.db() as db:
+                    same(db)
+            result=repo_check.diagnose(p.root,validate_network,grant,mxc)
+            with p.db() as db:
+                db.execute("BEGIN IMMEDIATE")
+                same(db)
+                db.execute("INSERT OR REPLACE INTO repo_checks(binding,summary) VALUES(?,?)",
+                           (binding,json.dumps(result)))
+                return ws.repo_result(db,binding)
+        finally:
+            PROBE_LOCK.release()
     if action=="android_check":
         require(set(args)=={"action","project","binding","folders"} and args["binding"]==meta["binding"],
                 "项目或分支已变更，请刷新")
@@ -138,6 +193,7 @@ def api(reg,cfg,args):
         require(args["binding"]==meta["binding"],"项目或分支已变更，请刷新")
         require(read or meta["access"]=="work","需要可写项目，请刷新权限")
         def idle(db):
+            require(not ws.building(db),"本机构建中，请稍后重试")
             busy=db.execute("""SELECT 1 FROM events WHERE state='running' AND seq IN
                 (SELECT max(seq) FROM events GROUP BY task) LIMIT 1""").fetchone()
             require(not busy,"请等运行中的任务结束再自检")
@@ -164,6 +220,7 @@ def api(reg,cfg,args):
                 if change:
                     ws.select_mxc(db,meta["binding"],target,read=read)
                     if not read and original!=target:
+                        db.execute("DELETE FROM repo_checks WHERE binding=?",(meta["binding"],))
                         db.execute("DELETE FROM android_checks WHERE binding=?",(meta["binding"],))
                 result.update(mxc=ws.use_mxc(db,meta["binding"],read=read),tested_mxc=target)
                 if read:
@@ -267,6 +324,7 @@ class Handler(BaseHTTPRequestHandler):
             require(0<size<=MAX_POST_BYTES,"Invalid request size")
             args=json.loads(self.rfile.read(size))
             if args=={"action":"exit_console"}:
+                require(not PROBE_LOCK.locked() and not host_build.ACTIVE,"请先等待检查和本机构建结束，或先停止构建")
                 # ThreadingHTTPServer runs each request outside the serving thread.
                 self.respond(200,b'{"stopped":true}',"application/json")
                 self.server.shutdown()

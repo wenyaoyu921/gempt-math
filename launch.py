@@ -39,6 +39,9 @@ def check_idle(home):
             with contextlib.closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True)) as db:
                 busy=db.execute("""SELECT 1 FROM events WHERE state='running' AND seq IN
                     (SELECT max(seq) FROM events GROUP BY task) LIMIT 1""").fetchone()
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='host_builds'").fetchone():
+                    from workspace import building
+                    check(not building(db),"Wait for the local build before updating.")
                 check(not busy,"Running or interrupted task detected. Inspect history before updating.")
 
 

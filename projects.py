@@ -177,7 +177,7 @@ class Registry:
             db.execute("UPDATE projects SET name=? WHERE id=?",(name,meta["project"]))
         return dict(meta,name=name)
 
-    def set_access(self, project, access, binding):
+    def set_access(self, project, access, binding, *, guard=None):
         """Apply a console decision to exactly the registration and branch shown."""
         require(isinstance(binding,str) and binding, "请先刷新项目")
         with self.db() as db:
@@ -190,6 +190,8 @@ class Registry:
             require(binding==before["binding"], "项目、分支或权限已改变，请刷新后重新确认")
             if access==before["access"]:
                 return before
+            if guard:
+                guard(before)
             self._write_access(db,project,access)
             after=current()
             require(after["branch"]==before["branch"],"分支已切换，请刷新后重新确认")

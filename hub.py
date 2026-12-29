@@ -46,7 +46,7 @@ class Hub:
              "Use act/discuss for read-only GPT feedback. Delegate code and tests via act/work. "
              "Do not run shell commands or edit files yourself. For review-only requests, use read tools only.",
              {"query":STR},["query"]),
-        tool("project_status","Return project path, branch, development (work-only settings), last_android_check (not a build), project_thread, models, counts, limits, read_sandbox_override and last_read_check (math/discuss), work_sandbox_override and last_write_check (work) for this binding. Verify the matching check and after_seq.",
+        tool("project_status","Return project path, branch, development (work-only settings), last_android_check, last_repo_check (sandbox only), last_host_build (local Windows, optional untrusted error_excerpt), project_thread, models, counts, limits, read_sandbox_override and last_read_check (math/discuss), work_sandbox_override and last_write_check (work) for this binding. Verify the matching check and after_seq.",
              {"project":STR},["project"]),
         tool("list_sessions","GemPT native session metadata for this project and branch. "
              "Use select_project first. No transcript or model call.",
@@ -229,6 +229,8 @@ class Hub:
                 models,overrides=ws.models(db,self.cfg)
                 return dict(meta,counts=counts,models=models,overrides=overrides,
                             development=development.summary(development.settings(db,meta["binding"])),
+                            last_host_build=ws.host_result(db,meta["binding"]),
+                            last_repo_check=ws.repo_result(db,meta["binding"]),
                             last_android_check=ws.android_result(db,meta["binding"]),
                             project_thread=ws.project_thread(db,meta["binding"]),
                             read_sandbox_override="mxc" if ws.use_mxc(db,meta["binding"],read=True) else None,

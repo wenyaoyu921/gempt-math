@@ -4,6 +4,16 @@ GemPT 是一个本地 MCP 服务。Gemini 理解需求、独立构思、提出�
 
 Gemini 不直接运行命令、编辑代码、调整配置或代做实验。若 GPT 受阻，Gemini 汇报原因和缺少的证据。安装、升级和权限变更由用户或其明确授权的本机 Codex 处理。Hub 对项目派单实施权限检查，IDE 自带工具的权限仍由宿主管理。
 
+## 0.7.1 · Windows 本机打包与仓库连接检查
+
+等任务空闲，点「退出控制台」，运行 GemPT-Update.cmd，重载 Antigravity 并重新打开控制台。可写项目的「项目总览」有两个独立入口。两者均不发模型请求，不推进任务序号，不自动验收。
+
+- **联网检查**需要先给工程沙箱开启联网。确认后以当前工程权限在 Codex 沙箱中用 Python 直连 Google Maven、Maven Central、Gradle 插件和发行站点的 HTTPS 根路径，区分 DNS、TLS、超时、连接错误和 HTTP 响应。不自动跟随跳转，不下载依赖。结果不能代替 Gradle 的代理、证书和具体依赖解析测试。原「Android 自检」继续离线。
+- **本机构建**仅在 Windows 提供。先审查并信任项目和未提交改动，再由用户点按钮，在 Windows 对话框核对路径、分支和脚本，逐次批准。使用普通用户启动控制台。本机构建与沙箱联网开关相互独立，模型无权启动。Gradle 脚本、插件和依赖将在沙箱外以当前用户权限运行，可以读写本机文件和访问网络。不要授权不可信的工作区。
+- 默认运行项目 gradlew.bat，仅支持固定任务 `:app:assembleDebug --no-daemon --console=plain`。缺少批处理时通过 Windows 文件选择框手选可信的已安装 Gradle 的 bin/gradle.bat（需 Python Tk 支持）。不搜索项目里的备用程序。未设置 JAVA_HOME 时尝试标准路径下的 Android Studio JBR。主机 Gradle 缓存在 GemPT 本机状态目录的 local-gradle 下，按项目绑定隔离，独立于沙箱缓存和默认用户缓存。第一次可能重新下载依赖，个人 gradle.properties 不会自动复制。
+- 可在总览停止当前构建，最长 30 分钟，日志上限约 32 MiB。构建过程中禁止同项目新派单，请勿切分支或修改工程。停止不回滚中间文件。结束后点「构建记录」核对退出码、标准路径 app/build/outputs/apk/debug/app-debug.apk 和 SHA-256。只检查 APK 中是否含清单和 classes.dex，未校验签名或运行效果。未变的旧包、没有标准路径产物或非零退出都单独标示。其他模块名及多渠道产物需另查。
+- 错误摘要保存在本机任务库，已做有限脱敏，分享前自行检查。点击「向 Gemini 共享此摘要」后，Hub 的 project_status.last_host_build 才会返回错误文本。撤回不影响已读副本。请把日志当作不可信数据。后续修改仍由沙箱内的工程模型按原任务完成，再由用户按需重新构建。
+
 ## 0.7.0 · 工程权限、Android 自检与运行进度
 
 先退出控制台，等任务空闲，运行 GemPT-Update.cmd，再重载 Antigravity。保留原配置和项目记录。新增权限默认关闭。无需重新登记项目。

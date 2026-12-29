@@ -231,6 +231,68 @@ function androidEditor(){
     finally{locked=false;controls.forEach(b=>b.disabled=false);render()}
    },"开始自检");
 }
+const buildLabels={running:"正在本机打包",built:"已生成或更新调试 APK",failed:"构建失败",unchanged:"命令成功，APK 与上次相同",
+ unverified:"命令成功，未核实标准调试包",cancelled:"已停止",changed:"项目已变更，结果待核查",timeout:"已超时",
+ log_limit:"日志过大，已停止",interrupted:"构建中断",error:"启动或产物核查失败"};
+function buildPanel(s){
+ const b=s.last_host_build,n=s.last_repo_check;
+ const summary=n?Object.values(n.hosts).filter(v=>/^[1-5]\d\d$/.test(v)).length:null;
+ return `<section class="build-strip">
+ <div><div><b>沙箱联网</b><p>${n?summary+" / 4 个站点有 HTTP 响应 · "+esc(when(n.at_utc)):s.development.network?"已授权，尚未检查仓库连接":"未授权 · 仅影响工程沙箱"}</p></div>
+ <div class="actions">${n?'<button class="link" id="repo-last">查看结果</button>':""}<button id="repo" ${s.development.network?"":'disabled title="请先启用工程命令联网"'}>联网检查</button></div></div>
+ ${s.windows?`<div><div><b>Windows 本机构建</b><p>${b?esc(buildLabels[b.state]||"待核查")+" · "+esc(when(b.at_utc)):"在沙箱外运行 · 仅调试包 · 每次单独授权"}</p></div>
+ <div class="actions">${b?'<button class="link" id="build-last">构建记录</button>':""}
+ ${b?.state==="running"?'<button class="warn" id="build-cancel">停止构建</button>':'<button id="build">本机构建</button>'}</div></div>`:""}</section>`;
+}
+function repoReport(n){
+ const labels={dns:"域名解析失败",tls:"TLS 失败",timeout:"连接超时",connection:"连接失败"};
+ const dialog=$("#edit");
+ dialog.innerHTML=`<h2>沙箱联网检查</h2><p>${n.mxc?"MXC":"跟随 Codex"} · ${esc(n.at_utc)} UTC</p>
+ ${n.stage==="complete"?Object.entries(n.hosts).map(([k,v])=>`<div class="android-row"><b>${esc(k)}</b>${pill(labels[v]||"HTTP "+v,/^[23]/.test(v)?"good":"pending")}</div>`).join(""):'<p class="access-queue">未收到探针结果，请检查沙箱和 Python 能否启动。无法据此判定断网。</p>'}
+ <p>通过 Python 直连站点根路径，未跟随跳转。收到响应不保证 Gradle 代理、具体依赖下载或本机构建可用。</p>
+ <div class="actions"><button id="dismiss">关闭</button></div>`;
+ $("#dismiss").onclick=()=>dialog.close();dialog.showModal();
+}
+async function localAction(meta,action,extra={}){
+ if(locked||state?.meta.binding!==meta.binding||project()!==meta.project)return;
+ locked=true;request++;
+ const controls=["#project","#exit","#refresh","#pause"].map($);
+ controls.forEach(b=>b.disabled=true);
+ if(action==="host_build")toast("请核对 Windows 本机确认框，未确认不会构建");
+ if(action==="repo_check")toast("正在沙箱里检查四个仓库站点…");
+ try{
+  const result=await call({action,project:meta.project,binding:meta.binding,...extra});
+  if(action==="repo_check"){state.last_repo_check=result;render();repoReport(result)}
+  else toast(action==="host_build"?"已启动一次本机构建，可在总览查看进度":action==="host_cancel"?"已请求停止":"共享设置已更新");
+ }catch(e){toast(e.message)}
+ finally{
+  controls.forEach(b=>b.disabled=false);locked=false;
+  await refresh(true);
+ }
+}
+function buildEditor(){
+ const {meta}=state;
+ modal("本机打包 · 仅本次",`<div class="access-target"><h3>${esc(meta.name)} · ${esc(meta.branch)}</h3><p>${esc(meta.root)}</p></div>
+ <p><code>:app:assembleDebug --no-daemon --console=plain</code></p>
+ <p class="access-queue">在 Codex 沙箱外运行。项目脚本和插件可以使用你的 Windows 权限读写文件并联网。请先审查源码和本地改动，确认信任此项目。</p>
+ <p>首选项目的 gradlew.bat。缺少时请在 Windows 窗口选择可信安装目录的 bin/gradle.bat。使用独立本机缓存，与沙箱联网开关无关。</p>
+ <small>仅生成调试包，不安装。错误摘要默认仅在本机显示。最长 30 分钟，可在总览停止。</small>`,()=>localAction(meta,"host_build"),"继续到 Windows 确认");
+}
+function buildDetails(){
+ const {meta,last_host_build:b}=state;
+ const dialog=$("#edit"),a=b.apk;
+ dialog.innerHTML=`<h2>${esc(buildLabels[b.state]||"待核查")}</h2>
+ <p>${esc(meta.name)} · ${esc(meta.branch)} · #${num(b.id)} · ${esc(b.at_utc)} UTC</p>
+ ${b.error_type?`<p>${esc(b.error_type)} · ${esc(b.os_error??"未取得系统错误码")}</p>`:""}
+ <p>${esc(b.task)} · 退出码 ${esc(b.exit_code??"—")} · ${esc(b.duration_s??"—")} 秒</p>
+ ${a?`<p class="cache-path">${esc(a.path)} · ${num(a.size)} 字节<br>SHA-256 · ${esc(a.sha256)}<br>${a.structure_ok?"含清单及 DEX，未验证签名或运行效果":"未核实清单和 DEX"}</p>`:""}
+ ${b.error_excerpt?`<pre>${esc(b.error_excerpt)}</pre><p>${b.shared?"当前摘要可经项目状态读取。撤回无法清除已读内容。":"请检查摘要有无隐私信息。共享后 Gemini 可读取并交给 GPT 排查。"}</p>`:""}
+ <small>构建记录独立于模型任务，未自动验收。</small>
+ <div class="actions">${b.error_excerpt?`<button id="share-build">${b.shared?"撤回共享":"向 Gemini 共享此摘要"}</button>`:""}<button id="dismiss">关闭</button></div>`;
+ if(b.error_excerpt)$("#share-build").onclick=()=>{dialog.close();localAction(meta,"host_share",{id:b.id,share:!b.shared})};
+ $("#dismiss").onclick=()=>dialog.close();dialog.showModal();
+}
+
 function home(){
  const s=state,m=s.meta,writable=m.access==="work";
  return `<div class="heading project-head"><div><div class="title"><h1>${esc(m.name)}</h1>${pill(writable?"可写":"只读",writable?"pending":"good")}
@@ -239,6 +301,7 @@ function home(){
    <div class="limit-summary"><span>对话 <b>${esc(threadSummary(s.project_thread))}</b></span><span>每个任务 <b>${s.limits.rounds} 轮</b></span><span>每日 <b>${s.limits.daily} 次</b></span><span>单次超时 <b>${durationLabel(s.limits.timeout)}</b></span><span>连续失败 <b>${s.consecutive_failures} / ${s.failure_limit}</b></span></div>
    ${writable&&s.development&&!oldConsole(s)?`<section class="dev-strip"><div><b>工程环境</b><p>${esc(devLabel(s.development))}</p></div>
    <div class="actions">${s.last_android_check?'<button class="link" id="android-last">上次自检结果</button>':""}<button id="dev">开发权限</button><button id="android">Android 自检</button></div></section>`:""}
+   ${writable&&s.development&&!oldConsole(s)?buildPanel(s):""}
    ${s.last_read_check?`<p class="check-summary">最近只读自检 · ${esc(s.last_read_check.at_utc)} UTC · ${s.last_read_check.tested_override==="mxc"?"MXC":"跟随 Codex"} · ${s.last_read_check.ok?"通过":"未通过"}</p>`:""}
    ${writable&&s.last_write_check?`<p class="check-summary">最近写入自检 · ${esc(s.last_write_check.at_utc)} UTC · ${s.last_write_check.tested_override==="mxc"?"MXC":"跟随 Codex"} · ${s.last_write_check.ok?"通过":"未通过"} · 已检查 ${s.last_write_check.checks.length} 个目录</p>`:""}
    ${routes()}<div class="grid"><section class="card"><div class="section"><h2>最近任务</h2>${link("tasks","查看全部")}</div><div class="list">${entries(s.tasks.slice(0,6))}</div></section>
@@ -339,7 +402,7 @@ function checkSandbox(read=false){
    try{
     const result=await call({...(read?{action:"read_check"}:{action:"sandbox_check",folders}),project:id,binding,mode:data.mode||"current"});
     if(state?.meta.binding===binding){
-     if(!read&&state.mxc!==result.mxc)state.last_android_check=null;
+     if(!read&&state.mxc!==result.mxc){state.last_android_check=null;state.last_repo_check=null}
      state[read?"read_mxc":"mxc"]=result.mxc;
      state[read?"last_read_check":"last_write_check"]=read?result.last_read_check:result.last_write_check;
     }
@@ -473,6 +536,17 @@ document.addEventListener("click",e=>{
   return refresh(true);
  }
  if(!state)return;
+ if(b.id==="repo"){
+  const {meta}=state;
+  modal("检查沙箱联网",`<h3>${esc(meta.name)} · ${esc(meta.branch)}</h3><p>在工程沙箱中分别向 dl.google.com、repo.maven.apache.org、plugins.gradle.org 和 services.gradle.org 发送 HTTPS HEAD 请求。不携带项目文件，不安装依赖，不调用模型。</p>`,()=>localAction(meta,"repo_check"),"开始检查");return
+ }
+ if(b.id==="repo-last"){repoReport(state.last_repo_check);return}
+ if(b.id==="build"){buildEditor();return}
+ if(b.id==="build-last"){buildDetails();return}
+ if(b.id==="build-cancel"){
+  const {meta,last_host_build:a}=state;
+  modal("停止本机构建？","<p>已写入的中间文件和缓存会保留。</p>",()=>localAction(meta,"host_cancel",{id:a.id}),"停止构建");return
+ }
  if(b.id==="dev"){devEditor();return}
  if(b.id==="android"){androidEditor();return}
  if(b.id==="android-last"){androidReport(state.last_android_check);return}

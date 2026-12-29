@@ -97,3 +97,8 @@ dialog label.toggle{display:flex;align-items:center;gap:9px;color:var(--dark);fo
 dialog .toggle input{width:17px;height:17px;accent-color:var(--teal)}
 .android-row{display:flex;align-items:center;gap:10px;justify-content:space-between;margin:10px 0;overflow-wrap:anywhere}
 .android-row .pill{flex-shrink:0}
+.build-strip{border:1px solid #dde4e4;background:white;border-radius:12px;padding:0 18px;margin:-8px 0 20px}
+.build-strip>div{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:12px 0;gap:10px}
+.build-strip>div+div{border-top:1px solid #e8eded}
+.build-strip p{font-size:13px;color:var(--sub)}
+#edit pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:36vh;overflow:auto;background:#f3f6f7;padding:12px;font-size:13px}

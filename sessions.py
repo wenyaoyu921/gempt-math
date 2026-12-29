@@ -37,6 +37,7 @@ def choices(db,branch):
 
 
 def ensure_idle(db):
+    require(not ws.building(db),"本机构建中，请稍后重试")
     require(not db.execute("""SELECT 1 FROM events WHERE state='running' AND seq IN
         (SELECT max(seq) FROM events GROUP BY task) LIMIT 1""").fetchone(),"请在本项目空闲时切换对话")
 
